@@ -37,6 +37,9 @@ struct HookEvent: Decodable {
     /// the hook; the todos themselves never leave it.
     var todoDone: Int? = nil
     var todoTotal: Int? = nil
+    /// TaskCreated/TaskCompleted: which task (the TaskCreate/TaskUpdate tools' list), e.g. "1". The task's
+    /// subject and description never leave the hook.
+    var taskId: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case toolUseId = "tool_use_id"
@@ -44,6 +47,7 @@ struct HookEvent: Decodable {
         case limitResets = "limit_resets"
         case todoDone = "todo_done"
         case todoTotal = "todo_total"
+        case taskId = "task_id"
         case hookEventName = "hook_event_name"
         case sessionId = "session_id"
         case cwd

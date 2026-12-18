@@ -5,7 +5,7 @@
 #   scripts/uninstall-hooks.sh --dry-run  only show the diff
 #   scripts/uninstall-hooks.sh --yes      apply without asking
 #
-# Only hook entries that run claude-buddy-hook.sh are removed, along with any event lists that
+# Only hook entries that run claude-buddy-hook.sh (or the opt-in claude-buddy-approve.sh) are removed, along with any event lists that
 # become empty as a result. Everything else stays exactly as it is. ~/.claude-buddy/claude-buddy-hook.sh
 # (and buddy-run beside it) is deleted too. A statusLine running the status line bridge gets your
 # own command back (or is removed, if the install added it), and the bridge is deleted.
@@ -20,6 +20,10 @@ remove_hook() {
     rm "$HOOK_DEST"
     echo "Removed: $HOOK_DEST"
   fi
+  if [[ -e $APPROVE_DEST ]]; then
+    rm "$APPROVE_DEST"
+    echo "Removed: $APPROVE_DEST"
+  fi
   statusline_remove
   rm -f "$BUDDY_HOME/buddy-run"
   rmdir "$BUDDY_HOME" 2>/dev/null || true   # only if empty (a custom port file is kept)
@@ -31,7 +35,7 @@ if [[ ! -s $SETTINGS ]]; then
   exit 0
 fi
 
-jq --arg marker "$HOOK_MARKER" '
+jq --arg marker "$HOOK_MARKER|$APPROVE_MARKER" '
   def ours: (.command? // "") | test($marker);
   if (.hooks // {}) | any(.[]; any(.[]; any(.hooks[]?; ours))) then
     .hooks |= with_entries(

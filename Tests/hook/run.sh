@@ -103,6 +103,31 @@ check "odd tool_use_id is dropped" '{"hook_event_name":"PreToolUse","session_id"
   "tool_use_id":"bad\"id with spaces"}' \
   '(.tool_use_id // null) == null'
 
+check "task created: the id, never the subject" '{"hook_event_name":"TaskCreated","session_id":"s1","cwd":"/tmp",
+  "task_id":"1","task_subject":"SECRET-SUBJECT","task_description":"SECRET-DESCRIPTION",
+  "teammate_name":"SECRET-TEAMMATE","team_name":"SECRET-TEAM"}' \
+  '.hook_event_name == "TaskCreated" and .task_id == "1"' SECRET task_subject task_description teammate_name team_name
+
+check "task completed" '{"hook_event_name":"TaskCompleted","session_id":"s1","task_id":"task_7-b",
+  "task_subject":"SECRET-SUBJECT"}' \
+  '.hook_event_name == "TaskCompleted" and .task_id == "task_7-b"' SECRET
+
+check "a numeric task id is sent as a string" '{"hook_event_name":"TaskCreated","session_id":"s1","task_id":12,
+  "task_subject":"SECRET-SUBJECT"}' \
+  '.task_id == "12"' SECRET
+
+check "odd task id is dropped" '{"hook_event_name":"TaskCreated","session_id":"s1","task_id":"1; rm -rf /",
+  "task_subject":"SECRET-SUBJECT"}' \
+  '(.task_id // null) == null' SECRET
+
+check "task_id only goes out with task events" '{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash",
+  "task_id":"1","tool_input":{"command":"SECRET-CMD"}}' \
+  'has("task_id") | not' SECRET
+
+check "interrupt: the event, not why" '{"hook_event_name":"Interrupt","session_id":"s1","cwd":"/tmp",
+  "reason":"permission_denied","tool_input":{"command":"SECRET-CMD"}}' \
+  '.hook_event_name == "Interrupt" and .session_id == "s1" and (has("reason") | not)' SECRET tool_input
+
 if (( failures > 0 )); then
   echo "hook: $failures failure(s)"
   exit 1

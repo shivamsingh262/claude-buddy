@@ -73,3 +73,34 @@ struct HookRegistrationTests {
         #expect(names.allSatisfy { $0.range(of: "^[A-Za-z]+$", options: .regularExpression) != nil })
     }
 }
+
+struct ApprovalHookRegistrationTests {
+    func registered(_ json: String?) -> Bool {
+        HookRegistration.approvalHookRegistered(settings: json.map { Data($0.utf8) })
+    }
+
+    @Test func findsTheApprovalHookOnPermissionRequest() {
+        let json = #"""
+        {"hooks": {"PermissionRequest": [
+          {"matcher": "Bash", "hooks": [{"type": "command", "command": "guard.sh"}]},
+          {"hooks": [{"type": "command", "command": "~/.claude-buddy/claude-buddy-hook.sh", "timeout": 5}]},
+          {"hooks": [{"type": "command", "command": "/Users/me/.claude-buddy/claude-buddy-approve.sh", "timeout": 150}]}
+        ]}}
+        """#
+        #expect(registered(json))
+    }
+
+    @Test func theNormalHookAloneIsNotTheApprovalHook() {
+        #expect(!registered(#"{"hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": "claude-buddy-hook.sh"}]}]}}"#))
+    }
+
+    @Test func onlyPermissionRequestCounts() {
+        #expect(!registered(#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "claude-buddy-approve.sh"}]}]}}"#))
+    }
+
+    @Test(arguments: [nil, "", "not json", "[]", #"{"hooks": "x"}"#, #"{"hooks": {"PermissionRequest": "x"}}"#,
+                      #"{"hooks": {"PermissionRequest": [{"hooks": "x"}, 3]}}"#])
+    func oddSettingsAreNotRegistered(_ json: String?) {
+        #expect(!registered(json))
+    }
+}

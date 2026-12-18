@@ -6,6 +6,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settings = Settings()
     private let store = SessionStore()
     private let notices = NoticeCenter()
+    /// Permission prompts answered from the buddy (see Approvals.swift).
+    private let approvals = ApprovalCenter()
+    private var approvalCard: ApprovalController!
     private let panel = BuddyPanel()
     private var content: BuddyContentView!
     private var sessionList: SessionListController!
@@ -87,6 +90,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.sessionList.hide()
             self?.activate(id)
         }
+        approvals.isEnabled = { [weak self] in self?.settings.approvalsEnabled ?? false }
+        approvals.onAnswered = { [weak self] session, _ in self?.store.permissionAnswered(session: session) }
+        approvalCard = ApprovalController(center: approvals, store: store)
+        approvalCard.anchorFrame = { [weak self] in self?.panel.frame ?? .zero }
+        approvalCard.canShow = { [weak self] in
+            guard let self else { return false }
+            return self.settings.buddyVisible && !self.hiddenForFullScreen
+        }
+        // The card stays above the buddy as it moves.
+        Publishers.Merge(NotificationCenter.default.publisher(for: NSWindow.didMoveNotification, object: panel),
+                         NotificationCenter.default.publisher(for: NSWindow.didResizeNotification, object: panel))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.approvalCard.update() }
+            .store(in: &subscriptions)
+        // Turned off with cards open: they go back to the terminal.
+        settings.$approvalsEnabled.dropFirst().receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled in if !enabled { self?.approvals.settleAll() } }
+            .store(in: &subscriptions)
         sessionList.anchorFrame = { [weak self] in self?.content.mochiScreenFrame ?? .zero }
         sessionList.canShow = { [weak self] in
             guard let self else { return false }
@@ -168,12 +189,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Push the state to GET /events clients when the sessions or the buddy change. The server
         // drops a state identical to the last one, so only visible changes go out.
         store.$sessions.map { _ in () }
-            .merge(with: settings.$shownCharacter.map { _ in () })
+            .merge(with: settings.$shownCharacter.map { _ in () }, store.$rateLimits.map { _ in () })
             .debounce(for: .milliseconds(250), scheduler: DispatchQueue.main)
             .sink { [weak self] in
                 guard let self else { return }
                 self.server?.publish(self.stateJSON())
             }
+            .store(in: &subscriptions)
+
+        // A usage window nearly used up: say so before Claude Code stops, once per window and period.
+        store.$rateLimits.dropFirst().receive(on: DispatchQueue.main)
+            .sink { [weak self] limits in self?.warnAboutRateLimits(limits) }
             .store(in: &subscriptions)
 
         setup = SetupWindowController(port: { [weak self] in self?.settings.port ?? Settings.defaultPort },
@@ -196,6 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        approvals.settleAll()
         server?.stop()
         conditions.stop()
         // Don't lose the last second of changes to the debounce.
@@ -208,11 +235,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         server = nil
         serverProblem = nil
         let server = HookServer(port: settings.port, handlers: .init(
-            event: { [weak self] event in self?.store.apply(event) },
+            event: { [weak self] event in
+                self?.store.apply(event)
+                self?.approvals.eventArrived(event)
+            },
             sessions: { [weak self] in self?.store.summaryJSON() ?? Data("{}".utf8) },
             state: { [weak self] in self?.stateJSON() ?? Data("{}".utf8) },
             failure: { [weak self] message in self?.serverProblem = message },
-            status: { [weak self] update in self?.store.applyStatus(update) }
+            status: { [weak self] update in self?.store.applyStatus(update) },
+            approve: { [weak self] request, reply in
+                // With no buddy on screen to show the card, the terminal decides.
+                guard let self, self.approvalCard.canShow() else { return reply.send(nil) }
+                self.approvals.request(request, reply: reply)
+            }
         ))
         do {
             try server.start()
@@ -220,6 +255,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch {
             serverProblem = "Could not start server: \(error)"
             NSLog("Claude Buddy: \(serverProblem!)")
+        }
+    }
+
+    private var rateLimitWarnings = RateLimitWarnings()
+
+    /// A bubble over the buddy, and a notification when "Notify When It Needs You" is on. No sound: it's a
+    /// heads-up, not a request.
+    private func warnAboutRateLimits(_ limits: RateLimits) {
+        let now = Date()
+        for warning in rateLimitWarnings.check(limits, now: now) {
+            let detail = warning.resetsAt.map { "Resets \(RateLimits.clock($0, now: now))" } ?? "Claude Code will pause when it runs out"
+            notices.show(warning.title, detail, seconds: 8)
+            if settings.notifyAttention {
+                alerts.notifications.post(session: "rate-limit-\(warning.window.rawValue)", title: warning.title,
+                                          subtitle: "Claude Code usage", body: detail)
+            }
         }
     }
 
@@ -304,6 +355,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sessionList.hide()
             panel.orderOut(nil)
         }
+        approvalCard?.update()
     }
 
     private func placePanel() {

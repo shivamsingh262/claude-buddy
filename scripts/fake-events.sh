@@ -10,17 +10,29 @@
 #   scripts/fake-events.sh limit [project]      a usage limit: "Limit · back at …", then it lifts by itself
 #   scripts/fake-events.sh long-tool [project]  a Bash call that runs for a while ("Running Bash · 1m")
 #   scripts/fake-events.sh todos [project]      a todo list ticked off item by item ("3/5" in the list)
+#   scripts/fake-events.sh tasks [project]      a task list (TaskCreate/TaskUpdate) ticked off ("3/5" in the list)
+#   scripts/fake-events.sh interrupts [project] press Esc mid-turn, then deny a permission prompt: calm at once
+#   scripts/fake-events.sh ask-approval [project] [command]
+#                                               a permission prompt with Allow and Deny on the buddy (turn on
+#                                               Settings > Advanced > Approve From the Buddy first); waits for your click
 #   scripts/fake-events.sh usage [project]      context filling up and cost rising (status line bridge)
-#   scripts/fake-events.sh context [project] [percent] [cost]  one status line refresh (default 85, 2.40)
+#   scripts/fake-events.sh limits [project]     the account's 5-hour and weekly usage climbing: the list's "5h 72%",
+#                                               orange, red, and a heads-up at 90%
+#   scripts/fake-events.sh context [project] [percent] [cost] [5h percent] [7d percent]
+#                                               one status line refresh (default 85, 2.40, no usage windows)
 #   scripts/fake-events.sh job                  a buddy-run job that works for 8 s, then fails
 #   scripts/fake-events.sh <command> [project]  send a single event
 #
-# Commands: start, working, attention, approve, fail, finished, waiting, error, end, clear, status,
-#           agent-start, agent-stop, compact, compacted, resume, limited, unlimited, tool-start, tool-end
+# Commands: start, working, attention, approve, ask-approval, fail, finished, waiting, error, end, clear, status,
+#           agent-start, agent-stop, compact, compacted, resume, limited, unlimited, tool-start, tool-end,
+#           interrupt, task-create, task-done
 #   limited = StopFailure on a usage limit (rate_limit); unlimited = the limit lifting (quota_auto_resume_fired)
 #   tool-start/tool-end = a Bash call starting (PreToolUse) and finishing (PostToolUse)
+#   interrupt = the turn cut short with Esc (Interrupt; Stop doesn't fire for that)
+#   task-create/task-done [project] [id] = TaskCreated / TaskCompleted for a task (id defaults to "1")
 #   attention = permission prompt for Bash; approve = that Bash call finishing (PostToolUse);
 #   fail = that Bash call approved but failing (PostToolUseFailure)
+#   ask-approval [project] [command] = the prompt with the real approval hook, which waits for your click
 #   agent-start/agent-stop [project] [id] = a subagent starting/finishing (id defaults to "agent-1")
 #   compact = PreCompact ("Compacting…"); compacted = PostCompact; resume = SessionStart (resume)
 # [project] defaults to "demo-app"; each project name is its own fake session.
@@ -48,6 +60,22 @@ send() { # send <hook_event_name> <project> [extra json fields]
   echo "→ $event ($project)"
 }
 
+# The real approval hook, as Claude Code runs it: the prompt's event, then the hook waits for your answer.
+ask_approval() { # ask_approval <project> <command>
+  local payload answer
+  payload=$(jq -n -c --arg id "fake-$1" --arg cwd "${CWD:-$HOME/projects/$1}" --arg command "$2" \
+    '{hook_event_name: "PermissionRequest", session_id: $id, cwd: $cwd, tool_name: "Bash", tool_input: {command: $command}}')
+  printf '%s' "$payload" | "$HOOK"
+  sleep 0.15
+  echo "→ PermissionRequest ($1): answer on the buddy…"
+  answer=$(printf '%s' "$payload" | "$ROOT/hooks/claude-buddy-approve.sh")
+  case $answer in
+    *'"behavior":"allow"'*) echo "← allowed"; send PostToolUse "$1" '"tool_name":"Bash","tool_response":{"stdout":""}' ;;
+    *'"behavior":"deny"'*)  echo "← denied" ;;
+    *)                      echo "← no decision (the terminal decides)" ;;
+  esac
+}
+
 single() { # single <command> <project> [agent id]
   case $1 in
     start)     send SessionStart "$2" '"source":"startup"' ;;
@@ -56,6 +84,7 @@ single() { # single <command> <project> [agent id]
     attention) send PermissionRequest "$2" '"tool_name":"Bash","tool_input":{"command":"rm -rf build"}'
                send Notification "$2" '"notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"' ;;
     approve)   send PostToolUse "$2" '"tool_name":"Bash","tool_response":{"stdout":""}' ;;
+    ask-approval) ask_approval "$2" "${3:-rm -rf build && echo done}" ;;
     fail)      send PostToolUseFailure "$2" '"tool_name":"Bash","error":"Exit code 1","is_interrupt":false' ;;
     compact)   send PreCompact "$2" '"trigger":"auto","custom_instructions":null' ;;
     compacted) send PostCompact "$2" '"trigger":"auto","compact_summary":"…"'
@@ -67,6 +96,9 @@ single() { # single <command> <project> [agent id]
     unlimited) send Notification "$2" '"notification_type":"quota_auto_resume_fired","message":"Continuing"' ;;
     tool-start) send PreToolUse "$2" '"tool_name":"Bash","tool_use_id":"toolu_fake1","tool_input":{"command":"npm test"}' ;;
     tool-end)  send PostToolUse "$2" '"tool_name":"Bash","tool_use_id":"toolu_fake1","tool_response":{"stdout":""}' ;;
+    interrupt) send Interrupt "$2" '"reason":"stop"' ;;
+    task-create) send TaskCreated "$2" "\"task_id\":\"${3:-1}\",\"task_subject\":\"Fake task ${3:-1}\"" ;;
+    task-done)   send TaskCompleted "$2" "\"task_id\":\"${3:-1}\",\"task_subject\":\"Fake task ${3:-1}\"" ;;
     end)       send SessionEnd "$2" '"reason":"other"' ;;
     agent-start) send SubagentStart "$2" "\"agent_id\":\"${3:-agent-1}\",\"agent_type\":\"Explore\"" ;;
     agent-stop)  send SubagentStop "$2" "\"agent_id\":\"${3:-agent-1}\",\"agent_type\":\"Explore\",\"last_assistant_message\":\"done\"" ;;
@@ -74,21 +106,26 @@ single() { # single <command> <project> [agent id]
   esac
 }
 
-# statusline <project> <percent> <cost>: a status line refresh, through the real status line bridge
-# (hooks/claude-buddy-statusline.sh). It runs from a scratch home holding only the port, so your own
-# status line command isn't run, and without TMPDIR, so every refresh is sent (none is skipped as
-# already sent by an earlier run).
+# statusline <project> <percent> <cost> [5-hour percent] [weekly percent]: a status line refresh, through
+# the real status line bridge (hooks/claude-buddy-statusline.sh), with the account's usage windows when
+# given (the 5-hour one resets in 2 hours, the weekly one in 3 days). It runs from a scratch home holding
+# only the port, so your own status line command isn't run, and without TMPDIR, so every refresh is sent
+# (none is skipped as already sent by an earlier run).
 statusline() {
   [[ -n ${STATUS_HOME:-} ]] || {
     STATUS_HOME=$(mktemp -d "${TMPDIR:-/tmp}/claude-buddy-fake.XXXXXX")
     trap 'rm -rf "$STATUS_HOME"' EXIT
     echo "$PORT" > "$STATUS_HOME/port"
   }
-  printf '{"session_id":"fake-%s","cwd":"%s","model":{"display_name":"Opus"},"cost":{"total_cost_usd":%s},"context_window":{"used_percentage":%s}}' \
-    "$1" "${CWD:-$HOME/projects/$1}" "$3" "$2" |
+  local limits='' five='' week=''
+  [[ -z ${4:-} ]] || five="\"five_hour\":{\"used_percentage\":$4,\"resets_at\":$(date -v+2H +%s)}"
+  [[ -z ${5:-} ]] || week="\"seven_day\":{\"used_percentage\":$5,\"resets_at\":$(date -v+3d +%s)}"
+  [[ -z $five$week ]] || limits=",\"rate_limits\":{$five${five:+${week:+,}}$week}"
+  printf '{"session_id":"fake-%s","cwd":"%s","model":{"display_name":"Opus"},"cost":{"total_cost_usd":%s},"context_window":{"used_percentage":%s}%s}' \
+    "$1" "${CWD:-$HOME/projects/$1}" "$3" "$2" "$limits" |
     CLAUDE_BUDDY_HOME=$STATUS_HOME TMPDIR='' "$ROOT/hooks/claude-buddy-statusline.sh" >/dev/null
   sleep 0.15   # the bridge posts in the background
-  echo "→ status line: $2% context, \$$3 ($1)"
+  echo "→ status line: $2% context, \$$3${4:+, 5h $4%}${5:+, 7d $5%} ($1)"
 }
 
 pause() { echo "   …$1"; sleep "$2"; }
@@ -185,6 +222,26 @@ case $cmd in
     done
     single finished "$project";  echo "done: 'Done · 5/5'"
     ;;
+  tasks)
+    single start "$project"
+    single working "$project"
+    for i in 1 2 3 4 5; do single task-create "$project" "$i"; done
+    pause "hover the buddy: 0/5 in the session list" 2
+    for i in 1 2 3 4 5; do
+      single task-done "$project" "$i"
+      pause "hover the buddy: $i/5 in the session list" 2
+    done
+    single finished "$project";  echo "done: 'Done · 5/5'"
+    ;;
+  interrupts)
+    single start "$project"
+    single working "$project"
+    single tool-start "$project"; pause "Working" 3
+    single interrupt "$project";  pause "you pressed Esc: the buddy dozes at once (not 'Done!', and no sound)" 4
+    single working "$project"
+    single attention "$project";  pause "'Need you!' for a Bash prompt" 4
+    single interrupt "$project";  echo "done: you answered 'no': the buddy calms down at once, without waiting for the idle prompt"
+    ;;
   usage)
     single start "$project"
     single working "$project"
@@ -196,8 +253,19 @@ case $cmd in
     single working "$project"
     statusline "$project" 22 5.70; echo "done: compacted, the context is back down"
     ;;
+  limits)
+    single start "$project"
+    single working "$project"
+    statusline "$project" 20 0.30 35 12;  pause "hover the buddy: '5h 35% · 7d 12%' at the top of the list" 4
+    statusline "$project" 25 0.55 72 14;  pause "72%" 3
+    statusline "$project" 30 0.80 83 15;  pause "past 80%: the figures turn orange" 4
+    statusline "$project" 34 1.05 91 16;  pause "past 90%: a bubble over the buddy ('5-hour limit: 91% used') once, and a notification if enabled" 9
+    statusline "$project" 38 1.30 92 16;  pause "no second warning in the same window" 3
+    statusline "$project" 41 1.60 96 17;  pause "past 95%: red" 4
+    single finished "$project";           echo "done"
+    ;;
   context)
-    statusline "$project" "${3:-85}" "${4:-2.40}"
+    statusline "$project" "${3:-85}" "${4:-2.40}" "${5:-}" "${6:-}"
     ;;
   job)
     # A real buddy-run, so the job carries this terminal and folder like any other.

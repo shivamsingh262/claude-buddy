@@ -107,11 +107,7 @@ struct SessionListView: View {
         let names = store.displayNames
         TimelineView(.periodic(from: .now, by: 30)) { context in
             VStack(alignment: .leading, spacing: 0) {
-                Text(sessions.isEmpty ? "Claude Code sessions" : "Claude Code sessions · \(sessions.count)")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .frame(height: SessionListLayout.header, alignment: .bottomLeading)
+                header(sessions.isEmpty ? "Claude Code sessions" : "Claude Code sessions · \(sessions.count)", now: context.date)
                 if sessions.isEmpty {
                     Text("No active sessions")
                         .font(.system(size: 12.5, design: .rounded))
@@ -139,6 +135,37 @@ struct SessionListView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.1)))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
+extension SessionListView {
+    /// The title, and at its right the account's usage ("5h 72% · 7d 31%") once the status line bridge has
+    /// reported it. The title keeps its room: the usage gives up the weekly share first, then everything.
+    @ViewBuilder
+    fileprivate func header(_ title: String, now: Date) -> some View {
+        let limits = store.rateLimits
+        let tint = limits.tint(now: now)
+        let details = limits.details(now: now)
+        ViewThatFits(in: .horizontal) {
+            headerRow(title, usage: limits.label(now: now).map { RateLimitLabel(text: $0, tint: tint, details: details) })
+            headerRow(title, usage: (limits.label(now: now, windows: [.fiveHour]) ?? limits.label(now: now))
+                .map { RateLimitLabel(text: $0, tint: tint, details: details) })
+            headerRow(title, usage: nil as RateLimitLabel?)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: SessionListLayout.header, alignment: .bottom)
+    }
+
+    private func headerRow(_ title: String, usage: RateLimitLabel?) -> some View {
+        HStack(alignment: .lastTextBaseline, spacing: 6) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+            Spacer(minLength: 4)
+            if let usage { usage }
+        }
     }
 }
 

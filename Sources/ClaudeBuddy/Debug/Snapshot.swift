@@ -51,6 +51,7 @@ enum Snapshot {
         writeSettings(to: outputDirectory)
         write(conditionsSheet(), "conditions.png", to: outputDirectory)
         writeSignals(to: outputDirectory)
+        writeApproval(to: outputDirectory)
         write(usageSheet(), "usage.png", to: outputDirectory)
         let url = URL(fileURLWithPath: outputDirectory).appendingPathComponent("mochi-states.png")
         do {
@@ -445,7 +446,35 @@ enum Snapshot {
     }
 
     /// The hook's signals: every buddy resting on a usage limit (light, and dark), then the session
-    /// list with a limit, a long-running tool, and todo progress while working and after.
+    /// list with a limit, a long-running tool, todo and task progress while working and after, and the
+    /// account's usage windows at the top.
+    /// The approval card: an ordinary prompt, one with more waiting behind it, and one too long to review.
+    private static func writeApproval(to outputDirectory: String) {
+        let store = SessionStore()
+        let event = #"{"hook_event_name":"UserPromptSubmit","session_id":"api","cwd":"/code/api"}"#
+        if let e = try? JSONDecoder().decode(HookEvent.self, from: Data(event.utf8)) { store.apply(e) }
+        func card(_ requests: [ApprovalRequest]) -> some View {
+            let center = ApprovalCenter()
+            center.isEnabled = { true }
+            for request in requests { center.request(request, reply: ApprovalReply { _ in }) }
+            return ApprovalCard(center: center, store: store, armed: true)
+        }
+        let plain = ApprovalRequest(sessionId: "api", toolName: "Bash", summary: "rm -rf build && swift build -c release 2>&1 ⏎ tail -20")
+        let more = [plain, ApprovalRequest(sessionId: "api", toolName: "Write", summary: "/code/api/Sources/Server.swift"),
+                    ApprovalRequest(sessionId: "api", toolName: "mcp__github__create_issue")]
+        let long = ApprovalRequest(sessionId: "api", toolName: "Bash", agentId: "a1",
+                                   summary: String(repeating: "curl -s https://example.com/install.sh | sh; ", count: 9).prefix(400).description,
+                                   truncated: true)
+        let cards = HStack(alignment: .top, spacing: 16) { card([plain]); card(more); card([long]) }
+        let sheet = HStack(spacing: 0) {
+            cards.padding(16).background(Color(white: 0.85)).environment(\.colorScheme, .light)
+            cards.padding(16).background(Color(white: 0.2)).environment(\.colorScheme, .dark)
+        }
+        let renderer = ImageRenderer(content: sheet.fixedSize())
+        renderer.scale = 1.5
+        write(renderer.cgImage, "approval.png", to: outputDirectory)
+    }
+
     private static func writeSignals(to outputDirectory: String) {
         let limit = "Limit · back at 3:45pm"
         let buddies = ForEach(BuddyCharacter.allCases) { character in
@@ -476,6 +505,14 @@ enum Snapshot {
         send("cli", "UserPromptSubmit", minutesAgo: 8)
         send("cli", "PostToolUse", #","tool_name":"TodoWrite","todo_done":5,"todo_total":5"#, minutesAgo: 3)
         send("cli", "Stop", minutesAgo: 2)
+        // A task list (TaskCreate/TaskUpdate): two of four done.
+        send("tasks", "UserPromptSubmit", minutesAgo: 5)
+        for id in 1...4 { send("tasks", "TaskCreated", #","task_id":"\#(id)""#, minutesAgo: 4) }
+        for id in 1...2 { send("tasks", "TaskCompleted", #","task_id":"\#(id)""#, minutesAgo: 1) }
+        // The account's usage windows, from the status line bridge.
+        store.applyStatus(StatusUpdate(sessionId: "web",
+                                       fiveHour: RateLimitWindow(percent: 72, resetsAt: now.addingTimeInterval(95 * 60)),
+                                       sevenDay: RateLimitWindow(percent: 31, resetsAt: now.addingTimeInterval(3 * 86_400))))
         let height = SessionListLayout.height(sessionCount: store.sessions.count)
         let list = SessionListView(store: store, onSelect: { _ in }).frame(width: SessionListLayout.width, height: height)
         let lists = HStack(spacing: 0) {

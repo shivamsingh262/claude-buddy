@@ -8,17 +8,22 @@
 SETTINGS="${CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
 BUDDY_HOME="${CLAUDE_BUDDY_HOME:-$HOME/.claude-buddy}"
 HOOK_DEST="$BUDDY_HOME/claude-buddy-hook.sh"
-# Every entry we add runs a command ending in this name; uninstall removes exactly those.
+# The opt-in approval hook (--with-approvals): answers permission prompts from the buddy's Allow and Deny.
+APPROVE_DEST="$BUDDY_HOME/claude-buddy-approve.sh"
+# Every entry we add runs a command ending in one of these names; uninstall removes exactly those.
 HOOK_MARKER='claude-buddy-hook\.sh'
+APPROVE_MARKER='claude-buddy-approve\.sh'
 
 DRY_RUN=false
 YES=false
 STATUS_LINE=true   # --no-status-line: leave statusLine alone (see lib-statusline.sh)
+APPROVALS=false    # --with-approvals: also add the approval hook (install-hooks.sh only)
 for arg in "$@"; do
   case $arg in
     --dry-run) DRY_RUN=true ;;
     --yes|-y)  YES=true ;;
     --no-status-line) STATUS_LINE=false ;;
+    --with-approvals) APPROVALS=true ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $arg (try --help)" >&2; exit 2 ;;
   esac

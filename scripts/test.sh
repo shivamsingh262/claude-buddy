@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the test suite: the Swift tests (Swift Testing, which ships with the Command Line Tools),
-# the install-hooks and buddy-run script tests, and the hook script tests (what it sends, and what
-# it keeps back). Extra arguments go to `swift test`, e.g. --filter SessionStore.
+# the install-hooks and buddy-run script tests, and the hook, status line bridge and approval hook script
+# tests (what they send, and what they keep back). Extra arguments go to `swift test`, e.g. --filter SessionStore.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,4 +22,6 @@ FLAGS=()
 swift test --package-path "$ROOT" --build-system native --manifest-cache none ${FLAGS[@]+"${FLAGS[@]}"} "$@" 2>&1 | grep -v "build-system native' has been deprecated"
 "$ROOT/Tests/install-hooks/run.sh"
 "$ROOT/Tests/hook/run.sh"
+"$ROOT/Tests/statusline/run.sh"
+"$ROOT/Tests/approve/run.sh"
 "$ROOT/Tests/buddy-run/run.sh"

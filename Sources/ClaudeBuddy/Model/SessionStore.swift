@@ -47,8 +47,11 @@ final class SessionStore: ObservableObject {
         var limit: UsageLimit?
         /// Tool calls running now (PreToolUse without its PostToolUse yet), by tool_use_id.
         var tools: [String: RunningTool]?
-        /// The todo list's progress, from the last TodoWrite.
+        /// The todo list's progress, from the last TodoWrite, or from the task list below.
         var todo: TodoProgress?
+        /// The task list (TaskCreate/TaskUpdate, which newer models use instead of TodoWrite): each task
+        /// the hook reported, by id, and whether it's completed. `todo` is counted from it.
+        var tasks: [String: Bool]?
         /// From the status line bridge (see SessionUsage.swift): context window in use (0–100), and cost so far.
         var contextPercent: Double?
         var costUSD: Double?
@@ -118,6 +121,9 @@ final class SessionStore: ObservableObject {
     nonisolated static let maxBranchLength = 40
 
     @Published private(set) var sessions: [String: Session] = [:]
+    /// The account's 5-hour and weekly usage windows, from the newest status line report of each (see
+    /// RateLimits.swift). Not saved: the next report brings them back.
+    @Published private(set) var rateLimits = RateLimits()
     private var endedAt: [String: Date] = [:]
     private var snoozeTimer: Timer?
 
@@ -285,6 +291,15 @@ final class SessionStore: ObservableObject {
                 // Never override finished: a late PostToolUse can arrive after Stop.
                 break
             }
+        case "Interrupt":
+            // The user cut the turn short (Esc, Ctrl-C, a permission prompt answered "no", a rewind) and
+            // Claude is back at its prompt. Stop doesn't fire for that, so without this the session
+            // would say "Working" (or "Need you!", for the prompt just denied) until the next prompt. It
+            // isn't "Done!": nothing finished. The turn's own subagents went with it, background ones
+            // carry on. A stray Interrupt that overtakes the next prompt heals on the next tool event.
+            guard session.state == .working || session.isPermissionPrompt else { break }
+            session.agents = session.agents.filter { $0.value.isBackground }
+            transition(&session, now: now, to: .idle)
         case "PreCompact":
             session.compactingSince = now
         case "SessionStart" where event.source == "resume" || event.source == "clear":
@@ -387,6 +402,14 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    /// You answered a permission prompt from the buddy: Claude Code carries on (it runs the tool, or hears
+    /// the denial), so the session is working again without waiting for the next hook event.
+    func permissionAnswered(session id: String, now: Date = Date()) {
+        guard var session = sessions[id], session.isPermissionPrompt else { return }
+        transition(&session, now: now, to: .working)
+        sessions[id] = session
+    }
+
     private func transition(_ session: inout Session, now: Date, to state: BuddyState, error: Bool = false, resume: BuddyState = .idle) {
         guard session.state != state || session.isError != error else { return }
         session.state = state
@@ -481,11 +504,27 @@ extension SessionStore {
 }
 
 extension SessionStore {
+    /// The usage windows that haven't reset since they were reported, as `GET /state` shows them:
+    /// `{"five_hour": {"percent": 72, "resets_at": "2026-10-25T15:45:00Z"}, "seven_day": …}`, a window
+    /// left out when unknown; null when none is known (an API plan, or no status line bridge).
+    func rateLimitsJSON(now: Date) -> Any {
+        let formatter = ISO8601DateFormatter()
+        let current = rateLimits.current(now: now)
+        var windows: [String: Any] = [:]
+        for window in RateLimits.Window.allCases {
+            guard let w = current[window] else { continue }
+            windows[window.rawValue] = ["percent": w.percent, "resets_at": w.resetsAt.map { formatter.string(from: $0) } ?? NSNull()] as [String: Any]
+        }
+        return windows.isEmpty ? NSNull() : windows
+    }
+}
+
+extension SessionStore {
     /// Compact, single-line JSON for `GET /state` and each `GET /events` message: what the buddy
     /// shows, for status bars and other integrations. Leaves out anything that changes on every
     /// event (like the last event's time), so an event that changes nothing visible gives the same
     /// bytes and the server doesn't push it again.
-    func stateJSON(buddy: String?) -> Data {
+    func stateJSON(buddy: String?, now: Date = Date()) -> Data {
         let formatter = ISO8601DateFormatter()
         let list = sessions.values.sorted { ($0.changedAt, $0.id) > ($1.changedAt, $1.id) }.map { s -> [String: Any] in
             [
@@ -510,6 +549,7 @@ extension SessionStore {
             "subagents": sessions.values.reduce(0) { $0 + $1.agents.count },
             "background": backgroundCount,
             "buddy": buddy ?? NSNull(),
+            "rate_limits": rateLimitsJSON(now: now),
             "sessions": list,
         ]
         return (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data("{}".utf8)
@@ -536,6 +576,11 @@ extension SessionStore {
     /// when it last changed, stay as they are.
     func applyStatus(_ update: StatusUpdate) {
         guard update.isValid, let old = sessions[update.sessionId] else { return }
+        // The usage windows belong to the account, not the session: the newest report of each wins.
+        var limits = rateLimits
+        if let window = update.fiveHour { limits.fiveHour = window }
+        if let window = update.sevenDay { limits.sevenDay = window }
+        if limits != rateLimits { rateLimits = limits }
         var session = old
         if let percent = update.contextPercent { session.contextPercent = percent }
         if let cost = update.costUSD { session.costUSD = cost }

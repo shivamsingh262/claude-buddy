@@ -172,6 +172,7 @@ final class Settings: ObservableObject {
         loadAlerts()
         loadMac()
         loadCostCap()
+        loadApprovals()
     }
 
     /// Shows the buddy for the top session's folder (nil when there are no sessions). Called on
@@ -287,6 +288,23 @@ final class Settings: ObservableObject {
         let threshold = defaults.integer(forKey: MacKey.lowBatteryThreshold)
         lowBatteryThreshold = Self.lowBatteryThresholds.contains(threshold) ? threshold : 15
         quietDuringCalls = defaults.object(forKey: MacKey.quietDuringCalls) as? Bool ?? true
+    }
+
+    // MARK: Approvals (see Approvals.swift)
+
+    /// The UserDefaults key, also read by the Setup window.
+    enum ApprovalKey {
+        static let enabled = "approvalsEnabled"
+    }
+
+    /// Permission prompts get Allow and Deny buttons on the buddy. Off until you turn it on, and it
+    /// needs the approval hook (install-hooks.sh --with-approvals); the terminal prompt always still works.
+    @Published var approvalsEnabled = false {
+        didSet { defaults.set(approvalsEnabled, forKey: ApprovalKey.enabled) }
+    }
+
+    private func loadApprovals() {
+        approvalsEnabled = defaults.bool(forKey: ApprovalKey.enabled)
     }
 
     // MARK: Cost cap (see SessionUsage.swift)

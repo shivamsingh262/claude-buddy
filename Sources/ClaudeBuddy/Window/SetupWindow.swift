@@ -100,6 +100,25 @@ final class SetupModel: ObservableObject {
                                 level: .info))
         }
 
+        // Optional too: without it the terminal prompt is the only way to answer.
+        let approvalsOn = UserDefaults.standard.bool(forKey: Settings.ApprovalKey.enabled)
+        switch HookRegistration.approvalHook() {
+        case .installed:
+            checks.append(Check(id: "approvals", title: "Approve from the buddy (optional)",
+                                detail: approvalsOn ? "On: permission prompts get Allow and Deny on the buddy"
+                                                    : "Installed; turn it on in Settings › Advanced",
+                                level: approvalsOn ? .ok : .info))
+        case .needsUpdate:
+            checks.append(Check(id: "approvals", title: "Approve from the buddy (optional)",
+                                detail: "The approval hook is from another version: run install-hooks.sh --with-approvals again",
+                                level: .warning))
+        case .notInstalled:
+            checks.append(Check(id: "approvals", title: "Approve from the buddy (optional)",
+                                detail: approvalsOn ? "Turned on, but the approval hook isn't installed: Settings › Advanced installs it"
+                                                    : "Not installed. Settings › Advanced adds it, or install-hooks.sh --with-approvals",
+                                level: approvalsOn ? .warning : .info))
+        }
+
         let port = port()
         if let problem = serverProblem() {
             checks.append(Check(id: "server", title: "Server", detail: problem, level: .problem))

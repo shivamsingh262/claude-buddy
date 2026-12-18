@@ -27,7 +27,8 @@ struct HookServerRouteTests {
     }
 
     /// Browsers always send Origin on cross-site requests (and EventSource sends it too).
-    @Test(arguments: [("GET", "/health"), ("GET", "/sessions"), ("GET", "/state"), ("GET", "/events"), ("POST", "/event")])
+    @Test(arguments: [("GET", "/health"), ("GET", "/sessions"), ("GET", "/state"), ("GET", "/events"), ("POST", "/event"),
+                      ("POST", "/approve")])
     func originIsRefusedEverywhere(_ method: String, _ path: String) {
         var headers = json
         headers["origin"] = "https://example.com"
@@ -106,6 +107,24 @@ struct HookServerRouteTests {
         let comment = String(decoding: HookServer.keepaliveComment, as: UTF8.self)
         #expect(comment.hasPrefix(":"))
         #expect(comment.hasSuffix("\n\n"))
+    }
+
+    // MARK: POST /approve
+
+    let approval = #"{"session_id":"abc","tool_name":"Bash","summary":"ls"}"#
+
+    @Test func approveNeedsJSONAndAValidRequest() {
+        guard case .approve(let request) = route("POST", "/approve", headers: json, body: approval) else {
+            Issue.record("expected approve")
+            return
+        }
+        #expect(request.sessionId == "abc" && request.toolName == "Bash" && request.summary == "ls")
+        #expect(status(route("POST", "/approve", body: approval)) == "415 Unsupported Media Type")
+        #expect(status(route("POST", "/approve", headers: ["content-type": "text/plain"], body: approval)) == "415 Unsupported Media Type")
+        for bad in ["", "{}", "nope", #"{"session_id":"","tool_name":"Bash"}"#, #"{"session_id":"abc","tool_name":""}"#] {
+            #expect(status(route("POST", "/approve", headers: json, body: bad)) == "400 Bad Request")
+        }
+        #expect(status(route("GET", "/approve")) == "404 Not Found")
     }
 }
 

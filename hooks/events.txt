@@ -12,3 +12,6 @@ PostCompact
 Stop
 StopFailure
 SessionEnd
+TaskCreated
+TaskCompleted
+Interrupt
