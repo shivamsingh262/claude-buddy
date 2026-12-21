@@ -16,6 +16,8 @@ final class MenuController: NSObject, NSMenuDelegate {
         var hotKeyTaken: () -> Bool
         var showSetup: () -> Void
         var showSettings: () -> Void
+        /// Why the buddy is faded for a call (which app has the microphone, or a camera), if it is.
+        var quietReason: () -> String?
     }
 
     private let store: SessionStore
@@ -76,6 +78,12 @@ final class MenuController: NSObject, NSMenuDelegate {
         if let problem = actions.serverProblem() {
             menu.addItem(disabled("⚠︎ \(problem). Hooks can't reach the buddy."))
             menu.addItem(ClosureMenuItem("Switch to a Free Port") { [actions] in actions.useFreePort() })
+            menu.addItem(.separator())
+        }
+        if let reason = actions.quietReason() {
+            let item = disabled("Quiet: \(reason)")
+            item.toolTip = "The buddy fades and lets clicks through until the call ends. Turn this off under Mac → Quiet During Calls"
+            menu.addItem(item)
             menu.addItem(.separator())
         }
         if let release = updates.available {
