@@ -84,6 +84,29 @@ final class MacConditions: ObservableObject {
         offlineErrors.contains(session) ? "offline" : nil
     }
 
+    /// Why the buddy is quiet for a call, e.g. "Zoom is using the microphone"; nil when it isn't.
+    /// Read when asked (the menu opening), so it names whoever is recording right then.
+    var quietReason: String? {
+        guard quiet else { return nil }
+        return Self.describeCall(microphoneApps: calls.microphoneApps, cameraOn: calls.cameraOn)
+    }
+
+    static func describeCall(microphoneApps apps: [String], cameraOn: Bool) -> String {
+        let microphone: String? = switch apps.count {
+        case 0: nil
+        case 1: "\(apps[0]) is using the microphone"
+        case 2: "\(apps[0]) and \(apps[1]) are using the microphone"
+        default: "\(apps.dropLast().joined(separator: ", ")) and \(apps[apps.count - 1]) are using the microphone"
+        }
+        switch (microphone, cameraOn) {
+        case let (microphone?, true): return "\(microphone), and a camera is on"
+        case let (microphone?, false): return microphone
+        case (nil, true): return "A camera is on"
+        // Between two bursts of recording: the next check ends the call.
+        case (nil, false): return "The microphone was just in use"
+        }
+    }
+
     /// Whether an error happening now counts as failing offline.
     var failsOffline: Bool {
         MacConditionRules.failsOffline(online: network.isOnline, onlineSince: onlineSince, now: Date())
