@@ -79,6 +79,8 @@ raw_field() {
 #                           ("3:45pm", "Mon 12:00am") from the error's "· resets 3:45pm"
 #   todo_done, todo_total   on PostToolUse for TodoWrite: how many todos are completed, of how many.
 #                           That takes one plutil per todo, so a list of over 50 sends nothing
+#   task_id                 on TaskCreated and TaskCompleted (the TaskCreate/TaskUpdate tools): which
+#                           task, so the app can count them. Never its subject or description
 signal_fields() {
   local event v re n i done=0
   event=$(raw_field hook_event_name) || return 0
@@ -90,6 +92,11 @@ signal_fields() {
       v=$(raw_field error) && [[ $v =~ $re ]] && printf ',"error":"%s"' "$v"
       re='resets (((Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?[0-9]{1,2}(:[0-9]{2})?[ap]m)'
       v=$(raw_field last_assistant_message) && [[ $v =~ $re ]] && printf ',"limit_resets":"%s"' "${BASH_REMATCH[1]}"
+      ;;
+    TaskCreated|TaskCompleted)
+      # The id is a string ("1"); an integer is accepted too, and sent as a string.
+      v=$(raw_field task_id || printf '%s' "$payload" | /usr/bin/plutil -extract task_id raw -expect integer -n -o - - 2>/dev/null) &&
+        [[ $v =~ $re ]] && printf ',"task_id":"%s"' "$v"
       ;;
     PostToolUse)
       [ "$(raw_field tool_name)" = TodoWrite ] || return 0
@@ -120,6 +127,10 @@ trimmed() {
             + ((.last_assistant_message | strings
                 | capture("resets (?<t>((Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?[0-9]{1,2}(:[0-9]{2})?[ap]m)")
                 | {limit_resets: .t}) // {})
+          else {} end)
+       + (if .hook_event_name == "TaskCreated" or .hook_event_name == "TaskCompleted" then
+            ({task_id: (.task_id | if type == "number" then tostring else . end)}
+              | with_entries(select(.value | strings | test("^[A-Za-z0-9_-]{1,64}$"))))
           else {} end)
        + (if .hook_event_name == "PostToolUse" and .tool_name == "TodoWrite" and (.tool_input.todos | type) == "array" then
             {todo_done: ([.tool_input.todos[] | select(type == "object" and .status == "completed")] | length),

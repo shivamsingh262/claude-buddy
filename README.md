@@ -146,14 +146,31 @@ scripts/install-hooks.sh             # show the diff, ask, back up, apply
 The install script:
 
 - copies the hook script to `~/.claude-buddy/claude-buddy-hook.sh`;
-- **adds** one hook entry per event to `~/.claude/settings.json`: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact`, `Stop`, `StopFailure`, `SessionEnd`. Your existing settings and hooks are kept, and running it twice changes nothing;
+- **adds** one hook entry per event to `~/.claude/settings.json`: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact`, `Stop`, `StopFailure`, `Interrupt`, `TaskCreated`, `TaskCompleted`, `SessionEnd`. Your existing settings and hooks are kept, and running it twice changes nothing;
 - saves a timestamped backup (`settings.json.claude-buddy-backup-YYYYMMDD-HHMMSS`) and shows you the diff before writing anything;
 - keeps your file's formatting (key order, `"key" : value` style, escaped slashes, final newline), so the diff shows only the added lines;
 - points `statusLine` at the [status line bridge](#the-status-line-bridge), `~/.claude-buddy/claude-buddy-statusline.sh`, which keeps your own status line exactly as it was. Leave it out with `--no-status-line`.
 
 New Claude Code sessions report to the buddy right away; restart sessions that were already running.
 
-**Updating from an earlier version?** Run `scripts/install-hooks.sh` again to copy the new hook script (which reports Terminal, WezTerm and other terminals, not just iTerm2, and the git branch) and add the new events (`SubagentStart` and `SubagentStop` for the mini clones, `PostToolUseFailure`, `PreCompact` and `PostCompact`, and `PreToolUse` for long-running tools). The new hook also reports usage limits and todo progress. It adds only what's missing.
+**Updating from an earlier version?** Run `scripts/install-hooks.sh` again to copy the new hook script (which reports Terminal, WezTerm and other terminals, not just iTerm2, and the git branch) and add the new events (`SubagentStart` and `SubagentStop` for the mini clones, `PostToolUseFailure`, `PreCompact` and `PostCompact`, and `PreToolUse` for long-running tools; `Interrupt` for Esc and denied prompts, and `TaskCreated` and `TaskCompleted` for task progress, which need Claude Code 2.1.335 or later to fire). The new hook also reports usage limits and todo progress, and the status line bridge the account's usage windows. It adds only what's missing.
+
+### Approve permission prompts from the buddy (opt-in)
+
+Off by default, and the only part of Claude Buddy that answers Claude Code instead of just watching it. When Claude Code asks permission, a card appears above the buddy with what it wants to do (the command, path, URL or search) and **Allow Once**, **Deny** and **Ask in Terminal** buttons. Claude Code's own prompt in the terminal stays open the whole time and works as always: answer there and the card goes away, answer on the card and Claude Code carries on without the prompt.
+
+```sh
+scripts/install-hooks.sh --with-approvals   # adds a second PermissionRequest hook; shows the diff first
+```
+
+Then turn on **Settings… ▸ Advanced ▸ Approve From the Buddy** (the Setup & Health window says which half is missing). Details:
+
+- Nothing is allowed without your click. There are no rules, no "always allow" and no timeouts that approve: whenever the buddy has no answer (the app isn't running, the setting is off, the buddy is hidden or you chose **Ask in Terminal**, more than 8 prompts are waiting, or two minutes pass), Claude Code's own prompt decides, exactly as without the hook.
+- **Allow Once** is disabled for the first moment after a card appears, so a click aimed at something else can't approve it, and for a call too long to review on the card (the text is cut at 400 characters): decide those in the terminal. **Deny** tells Claude "You denied this in Claude Buddy." and lets it carry on.
+- The card's text is *one line* worked out by the hook from the tool's input: the `command`, `file_path`, `path`, `url`, `pattern` or `query`, with line breaks shown as ⏎ so a second command on the next line is visible. The rest of the tool input (file contents, edits, plans) never leaves the hook. It's sent to the app on 127.0.0.1 only, kept in memory while the card is up, and is not saved or shown by `GET /state`.
+- It's a synchronous hook (the normal hook stays fire-and-forget): `claude-buddy-approve.sh` waits for your answer, up to 140 seconds, with a 150 second timeout in `settings.json`. A hook left waiting after you answered in the terminal is released by the next event of that session.
+- A card goes away when its session moves on: the tool ran or failed, you interrupted, the turn ended, or you sent a new prompt. With several tool calls in flight (subagents), a card can go away early; the terminal prompt is still there.
+- Needs Claude Code with the `PermissionRequest` hook (the one that already makes the buddy say "Needs you").
 
 **Trying it without touching your settings:** `scripts/dev-claude.sh` starts `claude` with the hooks loaded for that one session only, via `--settings`.
 
@@ -164,6 +181,7 @@ The first time the app starts, and whenever you choose **Setup & Health…** in 
 - that the hook script is in `~/.claude-buddy/` (and is the one this version of the app ships);
 - that `~/.claude/settings.json` runs it for every event the app needs (the list in `hooks/events.txt`, bundled into the app). It only reads the file;
 - whether the status line runs the bridge. It's optional, so it's never shown as a problem: without it there's just no context or cost;
+- whether the opt-in approval hook is installed, and the setting on (a warning only if you turned it on without the hook);
 - that the server answers on `127.0.0.1` at the configured port;
 - whether macOS lets Claude Buddy control iTerm2 and Terminal for click-to-focus, asked without triggering the permission prompt. That works only while the terminal is running; **Test** sends it a harmless script, so macOS asks now rather than on your first click.
 
@@ -171,7 +189,7 @@ The first time the app starts, and whenever you choose **Setup & Health…** in 
 
 ### How the hook works
 
-`hooks/claude-buddy-hook.sh` reads the hook JSON from stdin and keeps only `hook_event_name`, `session_id`, `cwd`, `notification_type`, `message`, `tool_name`, `agent_id`, `agent_type`, `source` and `tool_use_id` (plus `error` on `StopFailure`: the error type, like `rate_limit`), so prompts, tool inputs and tool output never leave the hook. A few things it works out itself and sends as short values: on a usage limit, the reset time from the error (`limit_resets`, e.g. `3:45pm`, matched to that exact shape, with the rest of the message left behind), and on `PostToolUse` for `TodoWrite`, how many todos are completed and how many there are (`todo_done`, `todo_total`; the todos' text never leaves the hook). It adds `git_branch`, the branch checked out in `cwd`, read from the nearest `.git/HEAD` without running `git` (in a worktree, `.git` is a file pointing at the real one); a detached HEAD sends none. It uses `jq` when installed, and otherwise reads each field with `/usr/bin/plutil` and builds the JSON itself; if neither can read the payload, it sends nothing. (Without `jq`, counting todos takes one `plutil` per todo, so a list of over 50 sends no counts.) It adds which terminal the session runs in as headers (`X-ITerm-Session-Id`, `X-Term-Program`, `X-Terminal-Bundle-Id`, `X-TTY`, `X-WezTerm-Pane`, from `ITERM_SESSION_ID`, `TERM_PROGRAM`, `__CFBundleIdentifier`, the tty of the `claude` process and `WEZTERM_PANE`) and POSTs to `http://127.0.0.1:47821/event` **in the background**. The tty is found by walking up from the hook to the nearest parent process with a terminal (the hook itself runs without one); that, too, happens in the background. It always exits 0 with no output, in about 10 ms, even when the app isn't running, so it can't slow down or break Claude Code.
+`hooks/claude-buddy-hook.sh` reads the hook JSON from stdin and keeps only `hook_event_name`, `session_id`, `cwd`, `notification_type`, `message`, `tool_name`, `agent_id`, `agent_type`, `source` and `tool_use_id` (plus `error` on `StopFailure`: the error type, like `rate_limit`, and `task_id` on `TaskCreated` and `TaskCompleted`, never the task's subject or description), so prompts, tool inputs and tool output never leave the hook. A few things it works out itself and sends as short values: on a usage limit, the reset time from the error (`limit_resets`, e.g. `3:45pm`, matched to that exact shape, with the rest of the message left behind), and on `PostToolUse` for `TodoWrite`, how many todos are completed and how many there are (`todo_done`, `todo_total`; the todos' text never leaves the hook). It adds `git_branch`, the branch checked out in `cwd`, read from the nearest `.git/HEAD` without running `git` (in a worktree, `.git` is a file pointing at the real one); a detached HEAD sends none. It uses `jq` when installed, and otherwise reads each field with `/usr/bin/plutil` and builds the JSON itself; if neither can read the payload, it sends nothing. (Without `jq`, counting todos takes one `plutil` per todo, so a list of over 50 sends no counts.) It adds which terminal the session runs in as headers (`X-ITerm-Session-Id`, `X-Term-Program`, `X-Terminal-Bundle-Id`, `X-TTY`, `X-WezTerm-Pane`, from `ITERM_SESSION_ID`, `TERM_PROGRAM`, `__CFBundleIdentifier`, the tty of the `claude` process and `WEZTERM_PANE`) and POSTs to `http://127.0.0.1:47821/event` **in the background**. The tty is found by walking up from the hook to the nearest parent process with a terminal (the hook itself runs without one); that, too, happens in the background. It always exits 0 with no output, in about 10 ms, even when the app isn't running, so it can't slow down or break Claude Code.
 
 ### The status line bridge
 
@@ -179,11 +197,15 @@ Claude Code runs one [status line](https://code.claude.com/docs/en/statusline) c
 
 - **Your status line stays as it is.** The install saves your `statusLine` command, byte for byte, in `~/.claude-buddy/statusline-chain` and changes only the `command` in `settings.json` (`padding` and the rest stay). The bridge runs your command with `/bin/sh` on the same input, so its output, and its exit status, are exactly your command's. Uninstalling puts your command back.
 - **With no status line of your own**, it prints a short one: *62% context · $1.40*. (Claude Code hides some keyboard hints in its footer once there's any status line; install with `--no-status-line` to keep things as they were, without context and cost.)
-- **In the background** it POSTs the session id, the percentage and the cost, numbers only, to `http://127.0.0.1:47821/status`, and only when they changed since the last time the app took them (it remembers that in your temp folder). It reads them with `jq`, or `/usr/bin/plutil` without it, prints nothing else, and never fails because the app isn't running. With a status line of your own, it reads them in the background too, so your command starts right away.
+- **In the background** it POSTs the session id, the percentage, the cost and (on Pro and Max plans) the share used of your 5-hour and weekly usage windows with their reset times, numbers only, to `http://127.0.0.1:47821/status`, and only when they changed since the last time the app took them (it remembers that in your temp folder). It reads them with `jq`, or `/usr/bin/plutil` without it, prints nothing else, and never fails because the app isn't running. With a status line of your own, it reads them in the background too, so your command starts right away.
 
 The percentage is Claude Code's `context_window.used_percentage` and the cost its `cost.total_cost_usd`, an estimate at list price that may differ from your bill. A project's own `statusLine` (in its `.claude/settings.json`) replaces yours and the bridge's there, so those sessions show neither.
 
-`PostToolUse` is there so that when you approve a permission prompt in the terminal, Mochi goes back to *working*. Without it, Mochi would keep saying *Need you!* until Claude finished. `PostToolUseFailure` does the same when the approved tool fails (a command exiting with an error). Only the tool that asked counts, from the agent that asked, so a parallel tool or a subagent's tool finishing first doesn't calm Mochi down. Denying a prompt sends neither: a plain denial ends the turn without `Stop`, so Mochi calms down when you send your next prompt, when you click it, or when Claude Code reports it's idle at its prompt (`idle_prompt`).
+**Usage windows.** On Pro and Max plans the status line input also carries `rate_limits`: how much of your 5-hour and weekly usage is spent, and when each resets (see [what's in that input](https://shivamsingh262.com/notes/claude-code-status-line/#what-claude-code-gives-a-status-line)). Unlike context and cost they belong to your account, not a session, so the app keeps the newest report of each. The session list's header shows them (*5h 72% · 7d 31%*, orange from 80%, red from 95%; with little room the weekly share goes first, and hovering names both with their reset times), and so does a *Usage* line in the menu. The first time a window passes 90% the buddy says so in a bubble (*5-hour limit: 91% used · Resets 3:45pm*), and posts a notification when **Notify When It Needs You** is on, with no sound, once per window and period: before Claude Code stops, where the *Limit · back at 3:45pm* bubble only comes after. A window that has reset counts as unknown until the next report. With no usage windows in the input (an API plan, or before a session's first reply) none of this shows.
+
+`PostToolUse` is there so that when you approve a permission prompt in the terminal, Mochi goes back to *working*. Without it, Mochi would keep saying *Need you!* until Claude finished. `PostToolUseFailure` does the same when the approved tool fails (a command exiting with an error). Only the tool that asked counts, from the agent that asked, so a parallel tool or a subagent's tool finishing first doesn't calm Mochi down. Denying a prompt sends neither: a plain denial ends the turn without `Stop`. Claude Code reports that with `Interrupt` (version 2.1.335 or later), so Mochi calms down at once; with an older one, when you send your next prompt, when you click it, or when Claude Code reports it's idle at its prompt (`idle_prompt`).
+
+`Interrupt` fires whenever something cuts the main conversation's turn short: Esc, Ctrl-C, a denied permission prompt or a rewind. `Stop` doesn't fire for any of them, so before it Mochi kept saying *Working* until your next prompt. Now a working session (or one at a prompt) goes idle, quietly: not *Done!*, since nothing finished. The turn's own subagents go with it; background ones carry on. A session that is done, resting on a usage limit or showing an error is left as it is.
 
 `SubagentStart` and `SubagentStop` carry the subagent's `agent_id` (and `agent_type`, e.g. `Explore`), which drive the mini clones. The app keeps the running ones per session as a set of ids, so a repeated start, or a stop for one of Claude Code's internal agents, can't throw the count off. A stop that arrives under another session id (a conversation restarted mid-turn carries on under a new one) is matched to the session that started the subagent, since agent ids are unique. A subagent's hooks report its own folder, often a worktree, so they never rename the session the buddy shows. A turn waits for its foreground subagents, so the ones still running at `Stop` are background ones: they're kept, marked as such, until their own `SubagentStop`. Everything is cleared when the turn fails (`StopFailure`), the session ends (`SessionEnd`) or is resumed or cleared, and one with no hook activity for 30 minutes is dropped, so a lost stop event can't leave a mini behind. Background subagents return from the Agent tool right away, which is why the count comes from these events rather than `PostToolUse`.
 
@@ -191,7 +213,7 @@ The percentage is Claude Code's `context_window.used_percentage` and the cost it
 
 A **usage limit** ends the turn with `StopFailure` and `error` `rate_limit`. Rather than *Oops!*, the session rests: it counts as idle, outranking only other idle sessions, makes no sound and adds nothing to the badge, and Mochi dozes under *Limit · back at 3:45pm* (just *Usage limit* when the error names no reset time). Tool and subagent events that straggle in from before the limit don't wake it. It lifts when Claude Code continues by itself after the reset (the `quota_auto_resume_fired` notification: back to working), when you send a prompt, or when another notification needs you (`quota_auto_resume_stale`: press Enter to continue). Failing that, it lifts at the reset time, and the session is kept past the usual 3 hours until then. Other rate limits (a server-side 429 has the same `rate_limit` type) show the same way, without a time.
 
-**Todo progress:** when Claude keeps a todo list with `TodoWrite`, the session list shows how far it's got (*3/7*, with a small bar while it works). A list that's all done goes away with the next turn; `/clear` and resume clear it. Newer models track tasks with `TaskCreate`/`TaskUpdate` instead, or no list at all, which don't show here.
+**Todo and task progress:** when Claude keeps a todo list with `TodoWrite`, the session list shows how far it's got (*3/7*, with a small bar while it works). Newer models track their plan with `TaskCreate`/`TaskUpdate` instead; those show the same way, counted from the `TaskCreated` and `TaskCompleted` events, which carry only the task's id (the hook sends nothing else about it). The list counts every task the app has seen made, by anyone: subagents and teammates share it. A task finished before the app saw it made still counts, so a session the app joined midway can show a short list. A list that's all done goes away with the next turn; `/clear` and resume clear it. Tasks deleted with `TaskUpdate` have no event, so they keep the list from ever looking done until `/clear`. A session with no list at all shows nothing.
 
 ## Using it
 
@@ -266,13 +288,20 @@ scripts/fake-events.sh background  # two subagents outlive the turn ("Done!"), t
 scripts/fake-events.sh limit       # a usage limit ("Limit · back at …"), then it lifts by itself
 scripts/fake-events.sh long-tool   # a Bash call running for 40 s ("Running Bash · <1m" in the list)
 scripts/fake-events.sh todos       # a todo list ticked off one by one ("3/5" in the list)
+scripts/fake-events.sh tasks       # a task list (TaskCreate/TaskUpdate) ticked off one by one
+scripts/fake-events.sh ask-approval # a permission prompt with Allow/Deny on the buddy (needs the setting on);
+                                   #   [project-name] [command]; waits for your click
+scripts/fake-events.sh interrupts  # Esc mid-turn, then a denied prompt: calm at once, not "Done!"
+scripts/fake-events.sh limits      # the account's 5-hour and weekly usage climbing past 80, 90 and 95%
 scripts/fake-events.sh usage       # context filling up, cost rising: the gauge, then the "$" coin
 scripts/fake-events.sh context     # one status line refresh: [project-name] [percent] [cost]
+                                   #   [5h percent] [7d percent]
 scripts/fake-events.sh agent-start # one subagent starts / stops: agent-start, agent-stop
                                    #   [project-name] [agent-id]
 scripts/fake-events.sh attention   # single events: start, working, attention, approve, fail,
 scripts/fake-events.sh finished    #   finished, waiting, error, compact, compacted, resume, end,
-                                   #   limited, unlimited, tool-start, tool-end
+                                   #   limited, unlimited, tool-start, tool-end, interrupt,
+                                   #   task-create, task-done
                                    #   [project-name]
 scripts/fake-events.sh job         # a buddy-run job that runs ~8 s, then fails (exit 2)
 scripts/fake-events.sh status      # what the app is tracking (GET /sessions)
@@ -323,8 +352,9 @@ The protocol (the hook's `POST /event` and these endpoints) is described in [doc
 - `buddy-run` sends only what the hook sends for a session (the folder, git branch and terminal) plus the job's name (the program and maybe a subcommand, never its other arguments) and exit code, to the app on 127.0.0.1.
 - Requests that look like they come from a web page (an `Origin` header, or a non-JSON content type) are refused, as are bodies over 256 KB. So web pages can't read the state either.
 - Watching the Mac needs no permission and no network: it reads the battery, the thermal state and the network path from macOS, and asks Core Audio and CoreMediaIO only *whether* a microphone or camera is in use, never recording or opening one, so macOS asks for no microphone or camera access. It holds one power assertion while sessions work, and that's all it changes.
-- The status line bridge sends the app three things per session: its id, the share of the context window in use and the cost so far. Nothing else from the status line's input (the model, your folders, the transcript path) leaves it.
-- Endpoints: `POST /event`, `POST /status`, and the read-only `GET /health`, `GET /sessions`, `GET /state` and `GET /events` (see [docs/PROTOCOL.md](docs/PROTOCOL.md)). `/events` takes at most 8 clients at a time.
+- The status line bridge sends the app numbers per session: its id, the share of the context window in use, the cost so far and, on plans that have them, the share used of the 5-hour and weekly usage windows with their reset times (epoch seconds). Nothing else from the status line's input (the model, your folders, the transcript path) leaves it.
+- **Approve from the buddy** (off by default, see [above](#approve-permission-prompts-from-the-buddy-opt-in)) is the one place something leaves the hook beyond the fields above: while it's installed *and* turned on, `claude-buddy-approve.sh` sends the app, on 127.0.0.1 only, the session id, the tool name and one line of at most 400 characters saying what the call does (the command, path, URL or search; never file contents or edits). It's kept in memory until the card is gone, never written to disk, and never in `GET /state`. The only way to answer is the buttons on the card: the HTTP protocol lets hooks *ask*, but has no way to decide, so nothing else on your Mac can approve a prompt through the app. Turning the setting off sends every request straight back to the terminal.
+- Endpoints: `POST /event`, `POST /status`, `POST /approve` and the read-only `GET /health`, `GET /sessions`, `GET /state` and `GET /events` (see [docs/PROTOCOL.md](docs/PROTOCOL.md)). `/events` takes at most 8 clients at a time.
 - The only thing the app controls is your terminal, and only when you click: iTerm2 and Terminal through AppleScript, WezTerm through its own `wezterm cli`, other terminals by bringing the app forward. Every value the hook sends is checked against what those IDs look like before it's used.
 
 ## Uninstall
@@ -334,7 +364,7 @@ scripts/uninstall-hooks.sh --dry-run   # see what would be removed
 scripts/uninstall-hooks.sh             # show the diff, ask, back up, remove
 ```
 
-This removes only hook entries that run `claude-buddy-hook.sh` (and any event list left empty by that), puts your own `statusLine` command back (or removes the `statusLine` the install added, if you had none), then deletes `~/.claude-buddy/claude-buddy-hook.sh`, the bridge and `statusline-chain`. Everything else in your settings stays byte-for-byte the same.
+This removes only hook entries that run `claude-buddy-hook.sh` or `claude-buddy-approve.sh` (and any event list left empty by that), puts your own `statusLine` command back (or removes the `statusLine` the install added, if you had none), then deletes `~/.claude-buddy/claude-buddy-hook.sh`, the approval hook, the bridge and `statusline-chain`. Everything else in your settings stays byte-for-byte the same.
 
 To remove the app too:
 
@@ -359,7 +389,7 @@ Sources/ClaudeBuddy/
   Window/     BuddyPanel (floating panel), BuddyContentView (layers), BuddyMotion / BuddyEffects
               (Core Animation loops), MiniClones (one mini per subagent), BuddyScene (SwiftUI pieces),
               SessionList (hover list), Placement (corners, screens), SetupWindow (Setup & Health),
-              SettingsWindow (Settings…), MacSettingsView (its Mac tab), ConditionProps (coffee cup,
+              SettingsWindow (Settings…), MacSettingsView (its Mac tab), ApprovalCard (Allow/Deny card), ConditionProps (coffee cup,
               battery, no signal, sweat drop), SignalViews (usage limit bubble, todo progress),
               SessionTags (the "job" tag, the CI badge and its settings)
   Character/  BuddyCharacter (buddy list, CharacterSpec, shared face and arms), BuddyView,
@@ -368,7 +398,9 @@ Sources/ClaudeBuddy/
               SpeechBubble
   Model/      SessionStore (per-session state machine), HookEvent, SessionUsage (context and cost), Settings,
               BuddyMap (buddies.json), NoticeCenter, MacConditionRules (keep awake, battery, which prop shows),
-              SessionSignals (usage limits, running tools, todo progress), Jobs (buddy-run's jobs)
+              SessionSignals (usage limits, running tools, todo and task progress, interrupts), Jobs (buddy-run's jobs),
+              RateLimits (the account's 5-hour and weekly usage windows, and the 90% warning),
+              Approvals (the opt-in permission cards: request, pending list, settling rules)
   Server/     HookServer (local HTTP on Network.framework)
   System/     TerminalFocus (which terminal, Terminal.app and WezTerm focus), ITermFocus (AppleScript),
               HotKey (the jump shortcut), WindowList (other apps' windows), LoginItem, Sounds,
@@ -377,7 +409,8 @@ Sources/ClaudeBuddy/
               MacConditions (watching the Mac), PowerMonitor (keep awake, battery), NetworkMonitor, CallMonitor,
               CIStatus (opt-in CI status of session branches, through gh)
   Debug/      Snapshot (--snapshot, --gallery)
-hooks/        claude-buddy-hook.sh, claude-buddy-statusline.sh (status line bridge), events.txt
+hooks/        claude-buddy-hook.sh, claude-buddy-statusline.sh (status line bridge), claude-buddy-approve.sh
+              (opt-in approvals), events.txt
 examples/     tmux, SketchyBar and SwiftBar/xbar scripts using GET /state and GET /events
 docs/         PROTOCOL.md (the HTTP protocol)
 scripts/      build, test, install-hooks, uninstall-hooks, fake-events, dev-claude, package-release (release zip,
@@ -386,6 +419,7 @@ scripts/      build, test, install-hooks, uninstall-hooks, fake-events, dev-clau
 packaging/    homebrew (cask template)
 Tests/        ClaudeBuddyTests (Swift Testing), install-hooks (script tests on sample settings files),
               hook (what the hook sends for sample payloads, with and without jq),
+              statusline (what the bridge sends), approve (what the approval hook sends and prints),
               buddy-run (exit status, pipes, signals and events, with the app absent)
 .github/      CI (build, tests, shellcheck, snapshot PNGs as an artifact) and tag-triggered releases
 ```

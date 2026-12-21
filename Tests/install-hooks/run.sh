@@ -87,6 +87,53 @@ for fixture in "$HERE"/*.json; do
 done
 check_install "no-settings-file" ""
 
+# The opt-in approval hook: a second PermissionRequest entry, only with --with-approvals.
+echo "with-approvals"
+fixture="$HERE/existing-hooks.json"
+home="$SCRATCH/approvals"
+settings="$home/.claude/settings.json"
+mkdir -p "$home/.claude"
+cp "$fixture" "$settings"
+approve_cmd="$home/.claude-buddy/claude-buddy-approve.sh"
+approve_entries() { jq --arg cmd "$approve_cmd" '[.hooks.PermissionRequest[]?.hooks[]? | select(.command == $cmd)] | length' "$settings"; }
+run "$home" install-hooks.sh --yes || fail "plain install exited $?"
+[[ $(approve_entries) == 0 ]] || fail "a plain install added the approval hook"
+[[ ! -e $approve_cmd ]] || fail "a plain install copied the approval script"
+run "$home" install-hooks.sh --yes --with-approvals --dry-run || fail "dry run exited $?"
+[[ $(approve_entries) == 0 && ! -e $approve_cmd ]] || fail "dry run changed something"
+run "$home" install-hooks.sh --yes --with-approvals || fail "install with approvals exited $?"
+[[ $(approve_entries) == 1 ]] || fail "expected one approval entry, found $(approve_entries)"
+[[ $(jq --arg cmd "$approve_cmd" '[.hooks.PermissionRequest[]?.hooks[]? | select(.command == $cmd and .type == "command" and .timeout == 150)] | length' "$settings") == 1 ]] ||
+  fail "the approval entry isn't a command with a 150 s timeout"
+[[ $(jq --arg cmd "$home/.claude-buddy/claude-buddy-hook.sh" '[.hooks.PermissionRequest[]?.hooks[]? | select(.command == $cmd)] | length' "$settings") == 1 ]] ||
+  fail "the normal hook is not still there exactly once"
+[[ -x $approve_cmd ]] || fail "approval script not installed"
+cmp -s "$ROOT/hooks/claude-buddy-approve.sh" "$approve_cmd" || fail "installed approval script differs from the repo's"
+cp "$settings" "$home/with-approvals.json"
+run "$home" install-hooks.sh --yes --with-approvals || fail "second install exited $?"
+cmp -s "$settings" "$home/with-approvals.json" || fail "installing twice changed settings"
+# Without the flag, an installed approval hook is kept, and its script refreshed.
+echo '# stale' > "$approve_cmd"
+run "$home" install-hooks.sh --yes || fail "plain install after approvals exited $?"
+cmp -s "$settings" "$home/with-approvals.json" || fail "a plain install removed or changed the approval entry"
+cmp -s "$ROOT/hooks/claude-buddy-approve.sh" "$approve_cmd" || fail "approval script wasn't refreshed"
+run "$home" uninstall-hooks.sh --yes || fail "uninstall exited $?"
+[[ ! -e $home/.claude-buddy ]] || fail "uninstall left $(ls "$home/.claude-buddy")"
+cmp -s "$settings" "$fixture" || { fail "uninstall didn't restore the original:"; diff "$fixture" "$settings" || true; }
+
+# Someone else's PermissionRequest hook stays, and comes back untouched.
+home="$SCRATCH/approvals-other"
+settings="$home/.claude/settings.json"
+mkdir -p "$home/.claude"
+jq -n '{hooks: {PermissionRequest: [{matcher: "Bash", hooks: [{type: "command", command: "my-guard.sh"}]}]}}' > "$settings"
+cp "$settings" "$home/original.json"
+run "$home" install-hooks.sh --yes --with-approvals --no-status-line || fail "install exited $?"
+[[ $(jq '[.hooks.PermissionRequest[] | select(.matcher == "Bash" and .hooks[0].command == "my-guard.sh")] | length' "$settings") == 1 ]] ||
+  fail "the existing PermissionRequest hook was changed"
+[[ $(jq '[.hooks.PermissionRequest[].hooks[]] | length' "$settings") == 3 ]] || fail "expected the guard, the hook and the approver"
+run "$home" uninstall-hooks.sh --yes || fail "uninstall exited $?"
+cmp -s "$settings" "$home/original.json" || { fail "uninstall didn't restore the original:"; diff "$home/original.json" "$settings" || true; }
+
 # The bridge, run as Claude Code would: status JSON on stdin, from an installed home. Its POST goes
 # to a port nothing should be listening on, so a running Claude Buddy never sees these.
 STATUS='{"session_id":"abc-123","cwd":"/tmp","model":{"display_name":"Opus"},"cost":{"total_cost_usd":1.4},"context_window":{"used_percentage":62.4,"current_usage":null}}'

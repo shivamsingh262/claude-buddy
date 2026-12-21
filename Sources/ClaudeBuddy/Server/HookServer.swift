@@ -10,12 +10,14 @@ import Network
 ///   GET  /state     compact JSON of what the buddy shows, for status bars
 ///   GET  /events    the same JSON as Server-Sent Events: on connect, then on every change
 ///   POST /status    context and cost from the status line bridge (StatusUpdate) → 204
+///   POST /approve   a permission prompt to approve from the buddy (ApprovalRequest, opt-in): held open
+///                   until you answer → 200 {"decision":"allow"|"deny"}, or 204 for "no decision"
 ///
 /// The full protocol is in docs/PROTOCOL.md.
 ///
 /// Requests from web pages are refused: a browser always sends Origin on cross-site POSTs and
 /// can't send `Content-Type: application/json` without a preflight, which we don't answer.
-/// Unchecked: all connection work (and `streams`, `lastState`, `keepalive`) runs on `queue`;
+/// Unchecked: all connection work (and `streams`, `held`, `lastState`, `keepalive`) runs on `queue`;
 /// `listener` is only touched from `start`/`stop`.
 final class HookServer: @unchecked Sendable {
     private static let maxHeaderBytes = 16 * 1024
@@ -35,6 +37,9 @@ final class HookServer: @unchecked Sendable {
         var failure: @MainActor (String) -> Void
         /// POST /status: a session's context and cost, from the status line bridge.
         var status: @MainActor (StatusUpdate) -> Void = { _ in }
+        /// POST /approve: answer through `reply`, once, whenever you like (the connection is held), or
+        /// not at all if the connection closes first. The default declines at once.
+        var approve: @MainActor (ApprovalRequest, ApprovalReply) -> Void = { _, reply in reply.send(nil) }
     }
 
     private let port: UInt16
@@ -43,6 +48,8 @@ final class HookServer: @unchecked Sendable {
     private var listener: NWListener?
     /// Open GET /events connections.
     private var streams: [ObjectIdentifier: NWConnection] = [:]
+    /// POST /approve connections waiting for an answer.
+    private var held: [ObjectIdentifier: NWConnection] = [:]
     /// The last state pushed to the streams, so an unchanged state isn't sent again.
     private var lastState: Data?
     private var keepalive: DispatchSourceTimer?
@@ -79,6 +86,8 @@ final class HookServer: @unchecked Sendable {
         queue.async { [self] in
             for connection in streams.values { connection.cancel() }
             streams = [:]
+            // The hooks waiting on an answer get none, which leaves the decision to the terminal.
+            for connection in held.values { connection.cancel() }
             updateKeepalive()
         }
     }
@@ -118,8 +127,10 @@ final class HookServer: @unchecked Sendable {
     private func handle(_ connection: NWConnection) {
         connection.start(queue: queue)
         queue.asyncAfter(deadline: .now() + Self.connectionTimeout) { [weak self] in
-            // Event streams stay open until the client goes away.
-            if self?.streams[ObjectIdentifier(connection)] == nil { connection.cancel() }
+            // Event streams and held approvals stay open until the client goes away (or is answered).
+            guard let self else { return }
+            let id = ObjectIdentifier(connection)
+            if self.streams[id] == nil, self.held[id] == nil { connection.cancel() }
         }
         receive(on: connection, buffer: Data(), sentContinue: false)
     }
@@ -172,6 +183,8 @@ final class HookServer: @unchecked Sendable {
         case .status(let update):
             Task { @MainActor in handlers.status(update) }
             respond(on: connection, status: "204 No Content")
+        case .approve(let approval):
+            hold(approval, on: connection)
         }
     }
 
@@ -179,6 +192,7 @@ final class HookServer: @unchecked Sendable {
         case health, sessions, state, events
         case event(HookEvent)
         case status(StatusUpdate)
+        case approve(ApprovalRequest)
         /// Answer with this status and no body.
         case reject(String)
     }
@@ -210,8 +224,56 @@ final class HookServer: @unchecked Sendable {
                 return .reject("400 Bad Request")
             }
             return .status(update)
+        case ("POST", "/approve"):
+            guard request.headers["content-type"]?.lowercased().hasPrefix("application/json") == true else {
+                return .reject("415 Unsupported Media Type")
+            }
+            guard let approval = try? JSONDecoder().decode(ApprovalRequest.self, from: request.body), approval.isValid else {
+                return .reject("400 Bad Request")
+            }
+            return .approve(approval)
         default:
             return .reject("404 Not Found")
+        }
+    }
+
+    // MARK: - Held approvals
+
+    /// Keeps the connection open for the answer. It ends with the answer (200 with the decision, or 204),
+    /// or when the client hangs up first (its hook was stopped), which tells the app to drop the card.
+    private func hold(_ approval: ApprovalRequest, on connection: NWConnection) {
+        let id = ObjectIdentifier(connection)
+        guard held.count < ApprovalCenter.maxPending * 2 else {
+            return respond(on: connection, status: "503 Service Unavailable")
+        }
+        held[id] = connection
+        let reply = ApprovalReply { [weak self] decision in
+            self?.queue.async {
+                guard let self, let connection = self.held.removeValue(forKey: id) else { return }
+                if let decision {
+                    self.respond(on: connection, status: "200 OK", body: Data(#"{"decision":"\#(decision.rawValue)"}"#.utf8),
+                                 type: "application/json")
+                } else {
+                    self.respond(on: connection, status: "204 No Content")
+                }
+            }
+        }
+        watchForClose(held: connection, reply: reply)
+        let handlers = handlers
+        Task { @MainActor in handlers.approve(approval, reply) }
+    }
+
+    /// The hook sends nothing after its request; reading only tells us when it hangs up.
+    private func watchForClose(held connection: NWConnection, reply: ApprovalReply) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] _, _, isComplete, error in
+            guard let self else { return }
+            if isComplete || error != nil {
+                self.held[ObjectIdentifier(connection)] = nil
+                connection.cancel()
+                reply.connectionClosed()
+            } else {
+                self.watchForClose(held: connection, reply: reply)
+            }
         }
     }
 

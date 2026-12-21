@@ -1,8 +1,8 @@
 import Foundation
 
 // Richer signals the hook derives from the payload, kept per session: a usage limit the session
-// is resting on, the tool calls running right now, and the todo list's progress. All of them are
-// short validated values or counts; the text they come from never leaves the hook.
+// is resting on, the tool calls running right now, and the todo or task list's progress. All of them
+// are short validated values or counts; the text they come from never leaves the hook.
 
 /// A usage limit a session stopped on (StopFailure with error "rate_limit"). Unlike other errors,
 /// there's nothing to do but wait, so the session rests (idle, with a quiet "Limit · back at 3:45pm"
@@ -51,7 +51,8 @@ struct RunningTool: Codable, Equatable {
     let startedAt: Date
 }
 
-/// How far the session's todo list (TodoWrite) has got: `done` of `total` completed.
+/// How far the session's todo list (TodoWrite) or task list (TaskCreate/TaskUpdate) has got: `done` of
+/// `total` completed.
 struct TodoProgress: Codable, Equatable {
     let done: Int
     let total: Int
@@ -112,10 +113,16 @@ extension SessionStore.Session {
         case "UserPromptSubmit" where state != .working:
             // A new turn: the last one's tools are over, and a finished todo list is done with.
             tools = nil
-            if todo?.isComplete == true { todo = nil }
+            if todo?.isComplete == true {
+                todo = nil
+                tasks = nil
+            }
         case "SessionStart" where event.source == "resume" || event.source == "clear":
             tools = nil
             todo = nil
+            tasks = nil
+        case "TaskCreated", "TaskCompleted":
+            countTask(event)
         case "PreToolUse":
             // Only while a turn is on (a permission prompt's tool starts before it's asked about).
             guard state == .working || isPermissionPrompt, let tool = event.toolName else { break }
@@ -136,6 +143,29 @@ extension SessionStore.Session {
             break
         }
         return false
+    }
+
+    /// A task the model made or finished with TaskCreate/TaskUpdate. Newer models keep their plan there
+    /// instead of in TodoWrite, and the hook reports each one by id (never its subject), so the list is
+    /// counted here: every id seen is a task, and the ones completed are done. A task finished before
+    /// the app saw it made (it was launched mid-session) counts as one too. Tasks of subagents and
+    /// teammates share the list, so unlike TodoWrite they count whoever made them.
+    private mutating func countTask(_ event: HookEvent) {
+        guard let id = Self.validTaskId(event.taskId) else { return }
+        var list = tasks ?? [:]
+        guard list[id] != nil || list.count < SessionStore.maxTodos else { return }
+        if event.hookEventName == "TaskCompleted" {
+            list[id] = true
+        } else if list[id] == nil {
+            list[id] = false   // a repeated TaskCreated doesn't reopen a finished task
+        }
+        tasks = list
+        todo = TodoProgress(done: list.values.filter { $0 }.count, total: list.count)
+    }
+
+    nonisolated static func validTaskId(_ raw: String?) -> String? {
+        guard let raw, TerminalInfo.matches(raw, "^[A-Za-z0-9_-]{1,64}$") else { return nil }
+        return raw
     }
 
     /// After `SessionStore.apply`: tool calls only run while a turn is on.

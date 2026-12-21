@@ -96,11 +96,13 @@ final class SettingsModel: ObservableObject {
     }
 
     let actions: Actions
+    let canInstallHooks = HookRegistration.installScript.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
     @Published private(set) var port = Settings.defaultPort
     @Published private(set) var serverProblem: String?
     @Published private(set) var hotKeyTaken = false
     @Published private(set) var loginEnabled = false
     @Published private(set) var buddyMapExists = false
+    @Published private(set) var approvalHook = HookRegistration.ApprovalHook.notInstalled
     /// The port field, as typed.
     @Published var portText = ""
 
@@ -116,6 +118,12 @@ final class SettingsModel: ObservableObject {
         hotKeyTaken = actions.hotKeyTaken()
         loginEnabled = LoginItem.isEnabled
         buddyMapExists = FileManager.default.fileExists(atPath: Settings.buddyMapFile.path)
+        approvalHook = HookRegistration.approvalHook()
+    }
+
+    /// Opens Terminal on install-hooks.sh --with-approvals, which shows what it adds and asks first.
+    func installApprovalHook() {
+        if !HookRegistration.openInstallScript(arguments: ["--with-approvals"]) { NSSound.beep() }
     }
 
     func resetPort() {
@@ -378,12 +386,33 @@ struct SettingsView: View {
             footnote("Maps project folders to buddy ids: \(BuddyCharacter.allCases.map(\.id).joined(separator: ", ")).")
         }
         CIStatusSettings()
+        approvalsSection
         Section {
             LabeledContent {
                 Button("Setup & Health…") { model.actions.showSetup() }
             } label: {
                 labeled("Hooks and Permissions", "Check that Claude Code reaches the buddy")
             }
+        }
+    }
+
+    @ViewBuilder private var approvalsSection: some View {
+        Section {
+            Toggle("Allow and Deny on the Buddy", isOn: $settings.approvalsEnabled)
+            if model.approvalHook != .installed {
+                LabeledContent {
+                    Button(model.approvalHook == .notInstalled ? "Install…" : "Update…") { model.installApprovalHook() }
+                        .disabled(!model.canInstallHooks)
+                } label: {
+                    Label(model.approvalHook == .notInstalled ? "The approval hook isn't installed" : "The approval hook is out of date",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(settings.approvalsEnabled ? .orange : .secondary)
+                }
+            }
+        } header: {
+            Text("Approve From the Buddy")
+        } footer: {
+            footnote("A permission prompt gets Allow Once and Deny buttons above the buddy, as well as in the terminal, where you can still answer: the first answer wins. The command, path or URL it asks about is sent to this app on this Mac only, and kept in memory while the card is up. Nothing is ever allowed without your click. Off by default.")
         }
     }
 

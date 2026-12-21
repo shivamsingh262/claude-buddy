@@ -1,7 +1,7 @@
 import SwiftUI
 
 // How the hook's signals (Model/SessionSignals.swift) show: the usage limit's bubble and status
-// line, and the todo list's progress in the session list.
+// line, the todo or task list's progress in the session list, and the account's usage windows.
 
 extension SessionStore.Session {
     /// The bubble over a buddy resting on a usage limit: "Limit · back at 3:45pm", or "Usage limit"
@@ -38,5 +38,29 @@ struct TodoProgressView: View {
         .fixedSize()
         .layoutPriority(1)
         .help("\(progress.done) of \(progress.total) todos done")
+    }
+}
+
+extension RateLimits {
+    /// What to color the usage label by: orange from 80%, red from 95% (like the context gauge).
+    func tint(now: Date) -> Color {
+        let highest = highest(now: now) ?? 0
+        return highest >= Self.criticalAt ? MochiPalette.alert : highest >= Self.highAt ? .orange : .secondary
+    }
+}
+
+/// "5h 72% · 7d 31%": how much of the account's usage windows is spent, at the top of the session list.
+struct RateLimitLabel: View {
+    let text: String
+    let tint: Color
+    var details: String?
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .medium, design: .rounded).monospacedDigit())
+            .foregroundStyle(tint)
+            .lineLimit(1)
+            .fixedSize()
+            .help(details ?? "")
     }
 }

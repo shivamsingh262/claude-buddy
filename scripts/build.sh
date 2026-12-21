@@ -64,7 +64,7 @@ cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 # scripts/install-hooks.sh from here, and read hooks/events.txt.
 mkdir -p "$APP/Contents/Resources/hooks" "$APP/Contents/Resources/scripts"
 cp "$ROOT/hooks/claude-buddy-hook.sh" "$ROOT/hooks/events.txt" "$APP/Contents/Resources/hooks/"
-cp "$ROOT/hooks/claude-buddy-statusline.sh" "$APP/Contents/Resources/hooks/"
+cp "$ROOT/hooks/claude-buddy-statusline.sh" "$ROOT/hooks/claude-buddy-approve.sh" "$APP/Contents/Resources/hooks/"
 for script in install-hooks.sh uninstall-hooks.sh lib-settings.sh lib-statusline.sh buddy-run; do
   cp "$ROOT/scripts/$script" "$APP/Contents/Resources/scripts/"
 done

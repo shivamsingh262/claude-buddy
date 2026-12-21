@@ -97,6 +97,11 @@ final class MenuController: NSObject, NSMenuDelegate {
             item.toolTip = session.cwd
             menu.addItem(item)
         }
+        if let usage = store.rateLimits.label(now: now) {
+            let item = disabled("Usage · \(usage)")
+            item.toolTip = store.rateLimits.details(now: now)
+            menu.addItem(item)
+        }
         if store.waitingCount > 0 {
             menu.addItem(ClosureMenuItem("Mark All as Seen") { [store] in store.acknowledgeAll() })
         }

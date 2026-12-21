@@ -15,7 +15,7 @@ Claude Buddy is a small HTTP/1.1 server on `127.0.0.1`. The hook script (`hooks/
 A web page can reach `127.0.0.1` from your browser, so the server refuses anything a browser would send:
 
 - **Any request with an `Origin` header gets `403 Forbidden`**, on every endpoint, before anything else. Browsers send it on every cross-site request, including `fetch()` and `EventSource`.
-- `POST /event` and `POST /status` need `Content-Type: application/json` (`415 Unsupported Media Type` otherwise). A page can only send that after a CORS preflight (`OPTIONS`), which is never answered with permission.
+- `POST /event`, `POST /status` and `POST /approve` need `Content-Type: application/json` (`415 Unsupported Media Type` otherwise). A page can only send that after a CORS preflight (`OPTIONS`), which is never answered with permission.
 
 So the endpoints are for local programs (curl, scripts, native apps), not for web pages. A reimplementation should keep both rules.
 
@@ -25,13 +25,14 @@ So the endpoints are for local programs (curl, scripts, native apps), not for we
 |---|---|
 | `POST /event` | `204 No Content`: a hook event, see below |
 | `POST /status` | `204 No Content`: a session's context and cost, from the status line bridge (below) |
+| `POST /approve` | held open until you answer: `200` with `{"decision":"allow"}` or `{"decision":"deny"}`, or `204 No Content` for no decision. A permission prompt to approve from the buddy (opt-in, below) |
 | `GET /health` | `200`, `text/plain`, body `ok` |
 | `GET /state` | `200`, `application/json`: what the buddy shows, compact (below) |
 | `GET /events` | `200`, `text/event-stream`: the same JSON as `/state`, pushed on every change (below) |
 | `GET /sessions` | `200`, `application/json`: a fuller, pretty-printed summary for debugging. Its fields may change; integrations should use `/state` |
 | anything else | `404 Not Found` |
 
-Errors have an empty `text/plain` body: `400 Bad Request` (malformed request or event), `403`, `404`, `413`, `415`, and `503 Service Unavailable` (too many `/events` clients).
+Errors have an empty `text/plain` body: `400 Bad Request` (malformed request or event), `403`, `404`, `413`, `415`, and `503 Service Unavailable` (too many `/events` clients, or too many `/approve` requests waiting).
 
 ## POST /event
 
@@ -53,7 +54,7 @@ A JSON object: the [Claude Code hook payload](https://docs.claude.com/en/docs/cl
 
 | Field | Type | |
 |---|---|---|
-| `hook_event_name` | string, required, not empty | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `SubagentStart`, `SubagentStop`, `Stop`, `StopFailure`, `SessionEnd`. Others are accepted and only refresh the session |
+| `hook_event_name` | string, required, not empty | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `SubagentStart`, `SubagentStop`, `Stop`, `StopFailure`, `Interrupt`, `TaskCreated`, `TaskCompleted`, `SessionEnd`. Others are accepted and only refresh the session |
 | `session_id` | string, required, 1–256 characters | one Claude Code session |
 | `cwd` | string | the session's directory; its last component is shown as the project |
 | `notification_type` | string | on `Notification`; `idle_prompt` means "waiting for your input" |
@@ -65,12 +66,15 @@ A JSON object: the [Claude Code hook payload](https://docs.claude.com/en/docs/cl
 | `error` | string, `[a-z_]{1,40}` | on `StopFailure` only: the error type. `rate_limit` is a usage limit (the session rests, see below); anything else (`overloaded`, `server_error`, …) is *Oops!* |
 | `limit_resets` | string | on `StopFailure`: when a usage limit resets, as Claude Code wrote it in the error (`… · resets 3:45pm`): `3:45pm`, `12am` or `Mon 12:00am`. Anything else is ignored |
 | `todo_done`, `todo_total` | integers | on `PostToolUse` for `TodoWrite`: how many todos are `completed`, and how many there are. The hook counts them; the todos' text never leaves it |
+| `task_id` | string, `[A-Za-z0-9_-]{1,64}` | on `TaskCreated` and `TaskCompleted` (Claude Code's `TaskCreate`/`TaskUpdate` tools): which task. The app counts the ids it has seen and the ones completed, and shows them like a todo list. The task's subject and description never leave the hook |
 
 `tool_use_id` and `error` are copied from Claude Code's payload; `limit_resets` and the todo counts are worked out by the hook. Each is sent only when it matches the pattern above, so `error` on `PostToolUseFailure` (the tool's error text) never is. A front end should check them again.
 
 | `kind` | string | `job` for a command run with `buddy-run` (see [Jobs](#jobs)); absent for Claude Code |
 | `command` | string | a job's name, e.g. `make test` |
 | `exit_code` | number | how a job's command exited, on its `Stop` (0) or `StopFailure` |
+
+`Interrupt` (Claude Code 2.1.335 or later) means something cut the main conversation's turn short (Esc, Ctrl-C, a denied permission prompt, a rewind). `Stop` doesn't fire for that, so a working session, or one at a permission prompt, goes idle: not finished, since nothing was. Background subagents carry on. Sessions that are finished, resting on a usage limit or showing an error don't change. Its `reason` isn't sent.
 
 A body that isn't such an object, or is missing a required field, gets `400`. How events turn into states is described in the [README](../README.md#how-the-hook-works) and implemented in `Sources/ClaudeBuddy/Model/SessionStore.swift`.
 
@@ -125,8 +129,39 @@ Sent by `hooks/claude-buddy-statusline.sh`, which Claude Code runs as its [statu
 | `session_id` | string, required, 1–256 characters | the same id the hook events carry |
 | `context_percent` | number, 0–100 | Claude Code's `context_window.used_percentage` |
 | `cost_usd` | number | Claude Code's `cost.total_cost_usd`: its estimate at list price, not your bill |
+| `five_hour_percent`, `seven_day_percent` | number, 0–100 | Claude Code's `rate_limits.five_hour.used_percentage` and `rate_limits.seven_day.used_percentage`: how much of the account's usage windows is spent. Only on Pro and Max plans, and after a session's first reply |
+| `five_hour_resets_at`, `seven_day_resets_at` | number | when that window resets (`resets_at`), in epoch seconds. Ignored unless its percentage is sent too, and unless it's a plausible time (2001–2100) |
 
-Both numbers are optional (Claude Code reports no percentage early in a session). One that's out of range or not a number is ignored, as if it were missing; a body that isn't an object with a `session_id` gets `400`. An update for a session the app hasn't had a hook event from is ignored, and an update never changes a session's state or `changed_at`. The bridge only sends when the numbers changed since the last update the app took.
+Every number is optional (Claude Code reports no percentage early in a session). The usage windows belong to the account, not the session: the app keeps the newest report of each window, whichever session sent it, and treats a window as unknown once its reset time has passed. A report for a window leaves the other alone. One that's out of range or not a number is ignored, as if it were missing; a body that isn't an object with a `session_id` gets `400`. An update for a session the app hasn't had a hook event from is ignored, and an update never changes a session's state or `changed_at`. The bridge only sends when the numbers changed since the last update the app took.
+
+## POST /approve
+
+```http
+POST /approve HTTP/1.1
+Host: 127.0.0.1:47821
+Content-Type: application/json
+Content-Length: 96
+
+{"session_id":"0b6c5c0e","tool_name":"Bash","summary":"rm -rf build && swift build","truncated":false}
+```
+
+Sent by `hooks/claude-buddy-approve.sh`, the opt-in second `PermissionRequest` hook (`scripts/install-hooks.sh --with-approvals`), to let you allow or deny a permission prompt with buttons on the buddy. Unlike every other endpoint it is **held open**: the response comes when you click, and the 5-second request timeout doesn't apply to it once the request has been read.
+
+| Field | Type | |
+|---|---|---|
+| `session_id` | string, required, 1–256 characters | the id the hook events carry |
+| `tool_name` | string, required, 1–100 characters | Claude Code's `tool_name` |
+| `agent_id` | string | inside a subagent |
+| `summary` | string | ONE line saying what the call does: the tool input's `command`, `file_path`, `path`, `url`, `pattern` or `query`, whichever comes first. Line breaks are shown as ` ⏎ `, control characters dropped. The app cleans it again and keeps at most 400 characters. Empty when the tool has none (a plan, an MCP tool's arguments); the rest of the tool input is never sent |
+| `truncated` | boolean | the call was longer than 400 characters. The app won't offer Allow for it, since it can't be reviewed |
+
+The answer:
+
+- `200` with `{"decision":"allow"}` or `{"decision":"deny"}`: you clicked **Allow Once** or **Deny**. The hook turns it into Claude Code's `PermissionRequest` decision (`{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}`, or `deny` with a `message` and `"interrupt":false`).
+- `204 No Content`: no decision. The app isn't set up for it (the setting is off, the buddy isn't on screen), you chose **Ask in Terminal**, 8 requests were already waiting, or two minutes passed. The hook prints nothing and exits 0, so Claude Code's own prompt decides.
+- Closing the connection first (the hook was stopped, as Claude Code does when it quits) drops the card. Claude Code does *not* stop the hook when you answer in the terminal: the app releases it with `204` when the session's next event (`PostToolUse`, `PostToolUseFailure`, `Interrupt`, `Stop`, `StopFailure`, `SessionEnd` or `UserPromptSubmit`) arrives.
+
+Pending requests are kept in memory only: not saved, not in `/state` or `/sessions`. There is deliberately no endpoint to decide a request; the only way to answer is the card. A body that isn't an object with a `session_id` and a `tool_name` gets `400`.
 
 ## GET /state
 
@@ -146,7 +181,8 @@ One line of JSON, keys sorted:
 | `subagents` | running subagents over all sessions |
 | `background` | how many of those run in the background (they outlived their turn) |
 | `buddy` | the chosen buddy's name, e.g. `Mochi the dumpling` |
-| `sessions` | every tracked session, most recently changed first: `session_id`, `project`, `state`, `error`, `subagents` (running count), `background` (how many of those run in the background) and `changed_at` (ISO 8601, UTC: when its state last changed); also `limited`, `limit_resets` (e.g. `3:45pm`, or `null`), `todo_done` and `todo_total` (the todo list's progress, or `null`), and `context_percent` and `cost_usd` (from `POST /status`, or `null` before the first one) |
+| `rate_limits` | the account's usage windows that haven't reset since they were reported: `{"five_hour": {"percent": 72.5, "resets_at": "2026-10-25T15:45:00Z"}, "seven_day": {…}}`, a window left out when unknown (`resets_at` is `null` without a reset time); `null` when none is known (an API plan, or no status line bridge) |
+| `sessions` | every tracked session, most recently changed first: `session_id`, `project`, `state`, `error`, `subagents` (running count), `background` (how many of those run in the background) and `changed_at` (ISO 8601, UTC: when its state last changed); also `limited`, `limit_resets` (e.g. `3:45pm`, or `null`), `todo_done` and `todo_total` (the todo list's progress, from `TodoWrite` or from the `TaskCreate`/`TaskUpdate` task list, or `null`), and `context_percent` and `cost_usd` (from `POST /status`, or `null` before the first one) |
 
 New fields may be added; clients should ignore ones they don't know.
 
