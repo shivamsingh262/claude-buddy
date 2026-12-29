@@ -5,6 +5,7 @@ import AppKit
 /// - iTerm2: the exact window, tab and split pane (AppleScript, by iTerm2's session unique id).
 /// - Terminal.app: the exact window and tab (AppleScript, by the tab's tty).
 /// - WezTerm: the exact tab and pane (`wezterm cli activate-pane`), then the app.
+/// - cmux: the exact window, workspace and panel (AppleScript, by the panel's surface id).
 /// - Everything else we recognize (Ghostty, VS Code, Cursor, Warp, kitty, Alacritty, …): the app only.
 ///
 /// Never launches a terminal that isn't running.
@@ -31,6 +32,7 @@ enum TerminalFocus {
     nonisolated static let iTerm = App(bundleId: "com.googlecode.iterm2", name: "iTerm2")
     nonisolated static let terminal = App(bundleId: "com.apple.Terminal", name: "Terminal")
     nonisolated static let wezTerm = App(bundleId: "com.github.wez.wezterm", name: "WezTerm")
+    nonisolated static let cmux = App(bundleId: "com.cmuxterm.app", name: "cmux")
     nonisolated static let vsCode = App(bundleId: "com.microsoft.VSCode", name: "VS Code")
 
     /// $TERM_PROGRAM → app. "vscode" is left out: Cursor, Windsurf and friends set it too.
@@ -49,6 +51,7 @@ enum TerminalFocus {
     nonisolated private static let byBundleId: [String: App] = {
         var apps = Dictionary(byTermProgram.values.map { ($0.bundleId, $0) }, uniquingKeysWith: { a, _ in a })
         for app in [
+            cmux,
             vsCode,
             App(bundleId: "com.microsoft.VSCodeInsiders", name: "VS Code Insiders"),
             App(bundleId: "com.vscodium", name: "VSCodium"),
@@ -65,7 +68,18 @@ enum TerminalFocus {
     /// Which app the session's terminal is. $TERM_PROGRAM wins when it names a terminal; inside tmux
     /// or VS Code-family editors (where it says "tmux" or "vscode") the launching app's bundle id
     /// decides. Old hooks send only the iTerm2 session id.
+    ///
+    /// cmux is built on Ghostty and says "ghostty" too, so there the bundle id decides. It's only
+    /// believed with that, "tmux" or no $TERM_PROGRAM: a different terminal or editor started from a
+    /// cmux shell can inherit cmux's variables. For the same reason a surface id alone means nothing.
     nonisolated static func app(for info: TerminalInfo) -> App? {
+        if info.bundleId == cmux.bundleId {
+            switch info.termProgram {
+            case nil, "ghostty", "tmux": return cmux
+            case "vscode": return vsCode
+            default: break
+            }
+        }
         if let program = info.termProgram, let app = byTermProgram[program] { return app }
         if let id = info.bundleId, let app = byBundleId[id] { return app }
         if info.termProgram == "vscode" { return vsCode }
@@ -76,7 +90,8 @@ enum TerminalFocus {
     static func focus(_ info: TerminalInfo) async -> (Result, App?) {
         guard let app = app(for: info) else { return (.unknownTerminal, nil) }
         // tmux's tty and panes are its own, not the terminal's: only the app can be brought forward.
-        // (iTerm2's session id is inherited from where the tmux server started, as before.)
+        // (iTerm2's session id is inherited from where the tmux server started, as before. So is cmux's
+        // surface id, but that panel may be closed, or showing something else, while tmux lives on.)
         let inTmux = info.termProgram == "tmux"
         switch app {
         case iTerm where info.itermSessionId != nil:
@@ -87,6 +102,8 @@ enum TerminalFocus {
             guard let running = running(app) else { return (.notRunning, app) }
             await WezTermFocus.activatePane(info.weztermPane!, wezTermApp: running)
             return (activate(app), app)
+        case cmux where info.cmuxSurfaceId != nil && !inTmux:
+            return (CmuxFocus.focus(surfaceId: info.cmuxSurfaceId!), app)
         default:
             return (activate(app), app)
         }
@@ -158,6 +175,40 @@ enum TerminalAppFocus {
                             return "focused"
                         end if
                     end repeat
+                end repeat
+            end tell
+        end timeout
+        return "missing"
+        """
+    }
+}
+
+/// cmux: focuses the terminal panel with the session's surface id, which selects its workspace and
+/// raises its window. AppleScript rather than cmux's own CLI, whose socket by default only accepts
+/// processes started inside cmux.
+@MainActor
+enum CmuxFocus {
+    static func focus(surfaceId: String) -> TerminalFocus.Result {
+        guard let source = script(surfaceId: surfaceId) else { return .tabClosed }
+        guard TerminalFocus.running(TerminalFocus.cmux) != nil else { return .notRunning }
+        let (output, error) = TerminalFocus.runAppleScript(source)
+        if let error { return error }
+        return output == "focused" ? .focused : .tabClosed
+    }
+
+    /// The script that focuses the panel, or nil for an ID that isn't a UUID.
+    nonisolated static func script(surfaceId: String) -> String? {
+        // The ID is pasted into the script source, so only accept what cmux's surface IDs look like.
+        guard TerminalInfo.matches(surfaceId, TerminalInfo.cmuxSurfacePattern) else { return nil }
+        return """
+        with timeout of 5 seconds
+            tell application id "\(TerminalFocus.cmux.bundleId)"
+                repeat with t in terminals
+                    if (id of t) is "\(surfaceId)" then
+                        focus t
+                        activate
+                        return "focused"
+                    end if
                 end repeat
             end tell
         end timeout

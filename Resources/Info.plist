@@ -23,6 +23,6 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Claude Buddy switches your terminal (iTerm2 or Terminal) to the tab of the Claude Code session you click.</string>
+    <string>Claude Buddy switches your terminal (iTerm2, Terminal or cmux) to the tab of the Claude Code session you click.</string>
 </dict>
 </plist>

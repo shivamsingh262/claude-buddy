@@ -35,7 +35,7 @@ ditto "$APP" "$STAGE/ClaudeBuddy.app"
 # Stamp the release version into the bundle, then re-sign (editing Info.plist breaks the signature).
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$STAGE/ClaudeBuddy.app/Contents/Info.plist"
 if [[ -n ${SIGN_IDENTITY:-} ]]; then
-  # The entitlements let the hardened runtime send Apple events (click-to-focus in iTerm2 and Terminal).
+  # The entitlements let the hardened runtime send Apple events (click-to-focus in iTerm2, Terminal and cmux).
   codesign --force --options runtime --timestamp --entitlements "$ROOT/Resources/ClaudeBuddy.entitlements" \
     --sign "$SIGN_IDENTITY" "$STAGE/ClaudeBuddy.app"
 else
