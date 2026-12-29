@@ -166,6 +166,7 @@ trimmed() {
   # Header values: keep only characters these IDs use, so nothing odd reaches the request.
   ok='[^A-Za-z0-9._:-]'
   iterm=${ITERM_SESSION_ID:-} program=${TERM_PROGRAM:-} bundle=${__CFBundleIdentifier:-} pane=${WEZTERM_PANE:-}
+  surface=${CMUX_SURFACE_ID:-}
 
   # The session's folder, matched straight out of the JSON (a path with quotes or escapes is skipped),
   # so naming the branch costs no extra process.
@@ -181,6 +182,7 @@ trimmed() {
       -H "X-Terminal-Bundle-Id: ${bundle//$ok/}" \
       -H "X-TTY: $tty" \
       -H "X-WezTerm-Pane: ${pane//$ok/}" \
+      -H "X-Cmux-Surface-Id: ${surface//$ok/}" \
       --data-binary @- "http://127.0.0.1:$port/event"
 } </dev/null >/dev/null 2>&1 &
 

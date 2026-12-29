@@ -79,7 +79,7 @@ Every buddy is one Swift file, drawn in code on a shared 160×140 canvas: no ima
 
 - macOS 14 or later (developed on macOS 27)
 - Swift via the **Command Line Tools** (`xcode-select --install`); full Xcode isn't needed
-- For click-to-focus: **iTerm2** or **Terminal** jump to the session's exact tab; **WezTerm** to its exact pane; Ghostty, VS Code, Cursor, Windsurf, Warp, kitty, Alacritty, Hyper and Zed are brought to the front (without picking the tab). See [Using it](#using-it)
+- For click-to-focus: **iTerm2** or **Terminal** jump to the session's exact tab; **WezTerm** to its exact pane; **cmux** to its exact panel; Ghostty, VS Code, Cursor, Windsurf, Warp, kitty, Alacritty, Hyper and Zed are brought to the front (without picking the tab). See [Using it](#using-it)
 - `jq` for the install scripts, which ships with macOS 15 and later (`brew install jq` otherwise). The hook itself works without it
 
 ## Install a prebuilt release
@@ -153,7 +153,7 @@ The install script:
 
 New Claude Code sessions report to the buddy right away; restart sessions that were already running.
 
-**Updating from an earlier version?** Run `scripts/install-hooks.sh` again to copy the new hook script (which reports Terminal, WezTerm and other terminals, not just iTerm2, and the git branch) and add the new events (`SubagentStart` and `SubagentStop` for the mini clones, `PostToolUseFailure`, `PreCompact` and `PostCompact`, and `PreToolUse` for long-running tools; `Interrupt` for Esc and denied prompts, and `TaskCreated` and `TaskCompleted` for task progress, which need Claude Code 2.1.335 or later to fire). The new hook also reports usage limits and todo progress, and the status line bridge the account's usage windows. It adds only what's missing.
+**Updating from an earlier version?** Run `scripts/install-hooks.sh` again to copy the new hook script (which reports Terminal, WezTerm, cmux panels and other terminals, not just iTerm2, and the git branch) and add the new events (`SubagentStart` and `SubagentStop` for the mini clones, `PostToolUseFailure`, `PreCompact` and `PostCompact`, and `PreToolUse` for long-running tools; `Interrupt` for Esc and denied prompts, and `TaskCreated` and `TaskCompleted` for task progress, which need Claude Code 2.1.335 or later to fire). The new hook also reports usage limits and todo progress, and the status line bridge the account's usage windows. It adds only what's missing.
 
 ### Approve permission prompts from the buddy (opt-in)
 
@@ -183,13 +183,13 @@ The first time the app starts, and whenever you choose **Setup & Health…** in 
 - whether the status line runs the bridge. It's optional, so it's never shown as a problem: without it there's just no context or cost;
 - whether the opt-in approval hook is installed, and the setting on (a warning only if you turned it on without the hook);
 - that the server answers on `127.0.0.1` at the configured port;
-- whether macOS lets Claude Buddy control iTerm2 and Terminal for click-to-focus, asked without triggering the permission prompt. That works only while the terminal is running; **Test** sends it a harmless script, so macOS asks now rather than on your first click.
+- whether macOS lets Claude Buddy control iTerm2, Terminal and (if it's installed) cmux for click-to-focus, asked without triggering the permission prompt. That works only while the terminal is running; **Test** sends it a harmless script, so macOS asks now rather than on your first click.
 
 **Install Hooks…** opens Terminal and runs the install script bundled in the app, so you see the diff and confirm it there. The app never changes `settings.json` itself.
 
 ### How the hook works
 
-`hooks/claude-buddy-hook.sh` reads the hook JSON from stdin and keeps only `hook_event_name`, `session_id`, `cwd`, `notification_type`, `message`, `tool_name`, `agent_id`, `agent_type`, `source` and `tool_use_id` (plus `error` on `StopFailure`: the error type, like `rate_limit`, and `task_id` on `TaskCreated` and `TaskCompleted`, never the task's subject or description), so prompts, tool inputs and tool output never leave the hook. A few things it works out itself and sends as short values: on a usage limit, the reset time from the error (`limit_resets`, e.g. `3:45pm`, matched to that exact shape, with the rest of the message left behind), and on `PostToolUse` for `TodoWrite`, how many todos are completed and how many there are (`todo_done`, `todo_total`; the todos' text never leaves the hook). It adds `git_branch`, the branch checked out in `cwd`, read from the nearest `.git/HEAD` without running `git` (in a worktree, `.git` is a file pointing at the real one); a detached HEAD sends none. It uses `jq` when installed, and otherwise reads each field with `/usr/bin/plutil` and builds the JSON itself; if neither can read the payload, it sends nothing. (Without `jq`, counting todos takes one `plutil` per todo, so a list of over 50 sends no counts.) It adds which terminal the session runs in as headers (`X-ITerm-Session-Id`, `X-Term-Program`, `X-Terminal-Bundle-Id`, `X-TTY`, `X-WezTerm-Pane`, from `ITERM_SESSION_ID`, `TERM_PROGRAM`, `__CFBundleIdentifier`, the tty of the `claude` process and `WEZTERM_PANE`) and POSTs to `http://127.0.0.1:47821/event` **in the background**. The tty is found by walking up from the hook to the nearest parent process with a terminal (the hook itself runs without one); that, too, happens in the background. It always exits 0 with no output, in about 10 ms, even when the app isn't running, so it can't slow down or break Claude Code.
+`hooks/claude-buddy-hook.sh` reads the hook JSON from stdin and keeps only `hook_event_name`, `session_id`, `cwd`, `notification_type`, `message`, `tool_name`, `agent_id`, `agent_type`, `source` and `tool_use_id` (plus `error` on `StopFailure`: the error type, like `rate_limit`, and `task_id` on `TaskCreated` and `TaskCompleted`, never the task's subject or description), so prompts, tool inputs and tool output never leave the hook. A few things it works out itself and sends as short values: on a usage limit, the reset time from the error (`limit_resets`, e.g. `3:45pm`, matched to that exact shape, with the rest of the message left behind), and on `PostToolUse` for `TodoWrite`, how many todos are completed and how many there are (`todo_done`, `todo_total`; the todos' text never leaves the hook). It adds `git_branch`, the branch checked out in `cwd`, read from the nearest `.git/HEAD` without running `git` (in a worktree, `.git` is a file pointing at the real one); a detached HEAD sends none. It uses `jq` when installed, and otherwise reads each field with `/usr/bin/plutil` and builds the JSON itself; if neither can read the payload, it sends nothing. (Without `jq`, counting todos takes one `plutil` per todo, so a list of over 50 sends no counts.) It adds which terminal the session runs in as headers (`X-ITerm-Session-Id`, `X-Term-Program`, `X-Terminal-Bundle-Id`, `X-TTY`, `X-WezTerm-Pane`, `X-Cmux-Surface-Id`, from `ITERM_SESSION_ID`, `TERM_PROGRAM`, `__CFBundleIdentifier`, the tty of the `claude` process, `WEZTERM_PANE` and `CMUX_SURFACE_ID`) and POSTs to `http://127.0.0.1:47821/event` **in the background**. The tty is found by walking up from the hook to the nearest parent process with a terminal (the hook itself runs without one); that, too, happens in the background. It always exits 0 with no output, in about 10 ms, even when the app isn't running, so it can't slow down or break Claude Code.
 
 ### The status line bridge
 
@@ -224,10 +224,11 @@ A **usage limit** ends the turn with `StopFailure` and `error` `rate_limit`. Rat
   | iTerm2 | the exact window, tab and split pane | AppleScript, by `ITERM_SESSION_ID` |
   | Terminal | the exact window and tab | AppleScript, by the tab's tty |
   | WezTerm | the exact tab and pane | `wezterm cli activate-pane`, by `WEZTERM_PANE` |
+  | cmux | the exact window, workspace and panel | AppleScript, by `CMUX_SURFACE_ID` |
   | Ghostty, VS Code, Cursor, Windsurf, VSCodium, Warp, kitty, Alacritty, Hyper, Zed | the app (its frontmost window) | brought to the front; there's no reliable way to pick the tab |
   | inside tmux | the terminal app (iTerm2: the tab tmux was started from) | tmux's panes aren't the terminal's tabs |
 
-  The first time, macOS asks whether Claude Buddy may control iTerm2 or Terminal: click **Allow**. If the tab has been closed, Mochi says so and calms down anyway. A terminal that isn't running is never launched.
+  The first time, macOS asks whether Claude Buddy may control iTerm2, Terminal or cmux: click **Allow**. If the tab has been closed, Mochi says so and calms down anyway. A terminal that isn't running is never launched.
 - **Hover over Mochi** to see the list of sessions: project and git branch, state, and how long ago it changed. A session waiting on you shows what for (Claude's message, or the tool), a working one how long its turn has run, with an hourglass after 10 minutes, or the tool that has been running for over 30 seconds (*Running Bash · 6m*). A todo list's progress shows beside it (*3/7*), and a session on a usage limit when it resets (*Limit · back at 3:45pm*). Sessions that would look the same are told apart by their parent folder, or numbered. Click a row to jump to that session.
 - **Snooze** a session for 30 minutes with the moon button on its row (or right-click the row, or **Snooze for 30 Minutes ▸** in the menu). Until it runs out or you unsnooze it, that session doesn't drive Mochi, the badge or the sounds; it stays in the list, dimmed, with the time left.
 - **Press ⌃⌥B** from any app to jump to the most urgent session, just like clicking Mochi. Pick another shortcut, or turn it off, under **Jump Hotkey**. It needs no Accessibility permission; if another app already uses the shortcut, Mochi says so.
@@ -355,7 +356,7 @@ The protocol (the hook's `POST /event` and these endpoints) is described in [doc
 - The status line bridge sends the app numbers per session: its id, the share of the context window in use, the cost so far and, on plans that have them, the share used of the 5-hour and weekly usage windows with their reset times (epoch seconds). Nothing else from the status line's input (the model, your folders, the transcript path) leaves it.
 - **Approve from the buddy** (off by default, see [above](#approve-permission-prompts-from-the-buddy-opt-in)) is the one place something leaves the hook beyond the fields above: while it's installed *and* turned on, `claude-buddy-approve.sh` sends the app, on 127.0.0.1 only, the session id, the tool name and one line of at most 400 characters saying what the call does (the command, path, URL or search; never file contents or edits). It's kept in memory until the card is gone, never written to disk, and never in `GET /state`. The only way to answer is the buttons on the card: the HTTP protocol lets hooks *ask*, but has no way to decide, so nothing else on your Mac can approve a prompt through the app. Turning the setting off sends every request straight back to the terminal.
 - Endpoints: `POST /event`, `POST /status`, `POST /approve` and the read-only `GET /health`, `GET /sessions`, `GET /state` and `GET /events` (see [docs/PROTOCOL.md](docs/PROTOCOL.md)). `/events` takes at most 8 clients at a time.
-- The only thing the app controls is your terminal, and only when you click: iTerm2 and Terminal through AppleScript, WezTerm through its own `wezterm cli`, other terminals by bringing the app forward. Every value the hook sends is checked against what those IDs look like before it's used.
+- The only thing the app controls is your terminal, and only when you click: iTerm2, Terminal and cmux through AppleScript, WezTerm through its own `wezterm cli`, other terminals by bringing the app forward. Every value the hook sends is checked against what those IDs look like before it's used.
 
 ## Uninstall
 
@@ -375,7 +376,7 @@ To remove the app too:
 ## Troubleshooting
 
 - **Mochi doesn't react.** Open **Setup & Health…** in the menu: it shows what's missing. Or run `curl 127.0.0.1:47821/health`; it should print `ok`. If the menu shows a ⚠︎ line, something else is using the port: click **Switch to a Free Port** below it (see Configuration). For a session started before installing the hooks, restart it.
-- **Clicking doesn't switch tabs.** Allow Claude Buddy under System Settings › Privacy & Security › Automation › iTerm2 (or Terminal). The build is signed ad hoc, so macOS may ask again after each rebuild. An older hook only reports iTerm2 tabs: run `scripts/install-hooks.sh` again to copy the new one (running sessions pick it up with their next event).
+- **Clicking doesn't switch tabs.** Allow Claude Buddy under System Settings › Privacy & Security › Automation › iTerm2 (or Terminal, or cmux). The build is signed ad hoc, so macOS may ask again after each rebuild. An older hook doesn't report cmux panels, or anything but iTerm2 tabs if it's older still: run `scripts/install-hooks.sh` again to copy the new one (running sessions pick it up with their next event).
 - **No notifications.** Check System Settings › Notifications › Claude Buddy, and that a Focus isn't holding them back. If you said no to the first prompt, the buddy turns the setting back off and says so; allow it there and turn it on again.
 - **Can't see the menu bar icon.** The menu bar is hidden while an app is full screen, and on notched MacBooks extra icons can be hidden behind the notch.
 - **The session says "No terminal to switch to" or "Unknown terminal".** The hook couldn't tell which terminal the session runs in (for example, an older hook from before Terminal support, or a terminal not in the table above).
@@ -402,7 +403,7 @@ Sources/ClaudeBuddy/
               RateLimits (the account's 5-hour and weekly usage windows, and the 90% warning),
               Approvals (the opt-in permission cards: request, pending list, settling rules)
   Server/     HookServer (local HTTP on Network.framework)
-  System/     TerminalFocus (which terminal, Terminal.app and WezTerm focus), ITermFocus (AppleScript),
+  System/     TerminalFocus (which terminal, Terminal.app, cmux and WezTerm focus), ITermFocus (AppleScript),
               HotKey (the jump shortcut), WindowList (other apps' windows), LoginItem, Sounds,
               Alerts (sounds, notifications and reminders per session), Notifications,
               UpdateChecker (opt-in release check), HealthCheck (Setup & Health checks),

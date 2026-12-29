@@ -131,8 +131,11 @@ final class SetupModel: ObservableObject {
             }
         }
 
-        for app in [TerminalFocus.iTerm, TerminalFocus.terminal] {
-            let (detail, level): (String, Level) = switch AutomationPermission.status(for: app) {
+        for app in [TerminalFocus.iTerm, TerminalFocus.terminal, TerminalFocus.cmux] {
+            let status = AutomationPermission.status(for: app)
+            // Few people have cmux: don't list it for everyone else.
+            if app == TerminalFocus.cmux && status == .notInstalled { continue }
+            let (detail, level): (String, Level) = switch status {
             case .allowed: ("Click-to-focus allowed", .ok)
             case .denied: ("Not allowed: turn it on in Privacy & Security › Automation", .problem)
             case .notAsked: ("Not asked yet: Test asks now (or your first click will)", .info)

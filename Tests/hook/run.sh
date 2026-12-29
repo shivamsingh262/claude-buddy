@@ -24,6 +24,7 @@ make_bin() { # make_bin <dir> <with jq: yes/no>
   [[ $2 == yes ]] && ln -s "$(command -v jq)" "$1/jq"
   cat > "$1/curl" <<'EOF'
 #!/bin/bash
+printf '%s\n' "$@" > "$BODY_FILE.args"
 /bin/cat > "$BODY_FILE.tmp" && /bin/mv "$BODY_FILE.tmp" "$BODY_FILE"
 EOF
   chmod +x "$1/curl"
@@ -127,6 +128,25 @@ check "task_id only goes out with task events" '{"hook_event_name":"PreToolUse",
 check "interrupt: the event, not why" '{"hook_event_name":"Interrupt","session_id":"s1","cwd":"/tmp",
   "reason":"permission_denied","tool_input":{"command":"SECRET-CMD"}}' \
   '.hook_event_name == "Interrupt" and .session_id == "s1" and (has("reason") | not)' SECRET tool_input
+
+# The terminal headers, from the environment; anything an ID wouldn't have in it is stripped.
+echo "terminal headers"
+headers() { # headers <VAR=value>...: the arguments curl gets with these variables set
+  local out="$SCRATCH/headers.$RANDOM"
+  printf '%s' '{"hook_event_name":"Stop","session_id":"s1"}' |
+    env -i HOME="$SCRATCH/home" PATH="$SCRATCH/bin-plutil" BODY_FILE="$out" "$@" /bin/bash "$HOOK"
+  for _ in $(seq 50); do [[ -e $out ]] && break; sleep 0.1; done
+  /bin/cat "$out.args" 2>/dev/null || true
+}
+surface=5D2E91B4-3C6A-4F08-A1D7-9B4E60C2F8A3
+h=$(headers TERM_PROGRAM=ghostty __CFBundleIdentifier=com.cmuxterm.app CMUX_SURFACE_ID=$surface)
+for want in "X-Cmux-Surface-Id: $surface" "X-Term-Program: ghostty" "X-Terminal-Bundle-Id: com.cmuxterm.app"; do
+  grep -qxF "$want" <<<"$h" || fail "cmux: no \"$want\" in: $h"
+done
+h=$(headers CMUX_SURFACE_ID=$'ab"c\r\nX-Evil: 1 $(id)')
+grep -qxF 'X-Cmux-Surface-Id: abcX-Evil:1id' <<<"$h" || fail "an odd surface id wasn't stripped: $h"
+h=$(headers TERM_PROGRAM=Apple_Terminal)
+grep -qxF 'X-Cmux-Surface-Id: ' <<<"$h" || fail "a surface id outside cmux: $h"   # curl drops empty headers
 
 if (( failures > 0 )); then
   echo "hook: $failures failure(s)"

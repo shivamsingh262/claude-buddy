@@ -4,7 +4,8 @@ import Network
 /// Minimal HTTP/1.1 server bound to 127.0.0.1 only.
 ///
 ///   POST /event     hook JSON body → 204. Optional headers describe the terminal (see TerminalInfo):
-///                   X-ITerm-Session-Id, X-Term-Program, X-Terminal-Bundle-Id, X-TTY, X-WezTerm-Pane
+///                   X-ITerm-Session-Id, X-Term-Program, X-Terminal-Bundle-Id, X-TTY, X-WezTerm-Pane,
+///                   X-Cmux-Surface-Id
 ///   GET  /health    "ok", so scripts can check the app is running
 ///   GET  /sessions  read-only JSON summary of tracked sessions
 ///   GET  /state     compact JSON of what the buddy shows, for status bars

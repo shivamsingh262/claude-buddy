@@ -89,6 +89,8 @@ struct TerminalInfo: Equatable, Codable {
     var tty: String?
     /// $WEZTERM_PANE: WezTerm's numeric pane ID.
     var weztermPane: String?
+    /// $CMUX_SURFACE_ID: the UUID of cmux's terminal panel, the `id` of a `terminal` in its AppleScript dictionary.
+    var cmuxSurfaceId: String?
 
     /// Builds the info from request headers (names lowercased). Nil when the hook sent nothing usable.
     init?(headers: [String: String]) {
@@ -97,16 +99,18 @@ struct TerminalInfo: Equatable, Codable {
         bundleId = Self.valid(headers["x-terminal-bundle-id"], Self.bundleIdPattern)
         tty = Self.valid(headers["x-tty"], Self.ttyPattern)
         weztermPane = Self.valid(headers["x-wezterm-pane"], Self.weztermPanePattern)
+        cmuxSurfaceId = Self.valid(headers["x-cmux-surface-id"], Self.cmuxSurfacePattern)
         if self == TerminalInfo() { return nil }
     }
 
     init(itermSessionId: String? = nil, termProgram: String? = nil, bundleId: String? = nil,
-         tty: String? = nil, weztermPane: String? = nil) {
+         tty: String? = nil, weztermPane: String? = nil, cmuxSurfaceId: String? = nil) {
         self.itermSessionId = itermSessionId
         self.termProgram = termProgram
         self.bundleId = bundleId
         self.tty = tty
         self.weztermPane = weztermPane
+        self.cmuxSurfaceId = cmuxSurfaceId
     }
 
     /// ITERM_SESSION_ID looks like "w0t1p0:6C3B…"; only the part after the colon is stable.
@@ -121,6 +125,7 @@ struct TerminalInfo: Equatable, Codable {
     static let bundleIdPattern = "^[A-Za-z0-9.-]{1,128}$"
     static let ttyPattern = "^/dev/ttys[0-9]{1,4}$"
     static let weztermPanePattern = "^[0-9]{1,9}$"
+    static let cmuxSurfacePattern = "^[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$"
 
     /// True when the pattern matches the whole value. Checking for any match isn't enough: depending
     /// on the Foundation version, `$` also matches before a trailing newline ("/dev/ttys004\n").

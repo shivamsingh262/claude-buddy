@@ -89,6 +89,9 @@ All optional; they say which terminal (and tab) the session runs in, for click-t
 | `X-Terminal-Bundle-Id` | `$__CFBundleIdentifier` (macOS: the app the terminal was launched from) | `[A-Za-z0-9.-]{1,128}`, and only used if it's a known terminal |
 | `X-TTY` | the controlling terminal of the `claude` process | `/dev/ttys[0-9]{1,4}` |
 | `X-WezTerm-Pane` | `$WEZTERM_PANE` | `[0-9]{1,9}` |
+| `X-Cmux-Surface-Id` | `$CMUX_SURFACE_ID`: the UUID of cmux's terminal panel. Only used when the other headers say the terminal is cmux (below) | `[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}` |
+
+cmux is built on Ghostty and sets `TERM_PROGRAM=ghostty`; what tells it apart is `X-Terminal-Bundle-Id: com.cmuxterm.app`. A surface id alone doesn't mean cmux, since programs started from a cmux shell can inherit it.
 
 On another platform these would be different (a Windows Terminal or GNOME Terminal tab id, say); add new `X-` headers rather than reusing these with other formats.
 

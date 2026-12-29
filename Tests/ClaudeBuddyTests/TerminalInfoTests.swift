@@ -37,6 +37,13 @@ struct TerminalInfoTests {
         #expect(info("x-tty", value)?.tty == value)
     }
 
+    static let surface = "5D2E91B4-3C6A-4F08-A1D7-9B4E60C2F8A3"
+
+    @Test(arguments: [surface, surface.lowercased()])
+    func cmuxSurfaceIds(_ value: String) {
+        #expect(info("x-cmux-surface-id", value)?.cmuxSurfaceId == value)
+    }
+
     @Test func itermIdWithoutPrefixIsKept() {
         #expect(TerminalInfo.itermUniqueId(from: "6C3B1E2A-0F4D") == "6C3B1E2A-0F4D")
     }
@@ -151,6 +158,24 @@ struct TerminalInfoTests {
         #expect(info("x-wezterm-pane", value)?.weztermPane == nil)
     }
 
+    static let notSurfaces: [String] = [
+        "5D2E91B4",
+        "5D2E91B43C6A4F08A1D79B4E60C2F8A3",
+        "G5D2E91B-3C6A-4F08-A1D7-9B4E60C2F8A3",
+        "{5D2E91B4-3C6A-4F08-A1D7-9B4E60C2F8A3}",
+        "5D2E91B4-3C6A-4F08-A1D7-9B4E60C2F8A30",
+        "5D2E91B4-3C6A-4F08-A1D7-9B4E60C2F8A3\n",
+        "5D2E91B4-3C6A-4F08-A1D7-9B4E60C2F8A3\u{2028}",
+        "5D2E91B4-3C6A-4F08-A1D7-9B4E60C2F8A3\" & quit & \"",
+        "\"5D2E91B4-3C6A-4F08-A1D7-9B4E60C2F8A3",
+    ]
+
+    @Test(arguments: hostile + notSurfaces)
+    func hostileCmuxSurfaceIdIsDropped(_ value: String) {
+        #expect(info("x-cmux-surface-id", value)?.cmuxSurfaceId == nil)
+        #expect(CmuxFocus.script(surfaceId: value) == nil)
+    }
+
     @Test func overlongLimits() {
         #expect(info("x-term-program", String(repeating: "a", count: 64))?.termProgram != nil)
         #expect(info("x-term-program", String(repeating: "a", count: 65)) == nil)
@@ -185,6 +210,47 @@ struct TerminalInfoTests {
         #expect(TerminalFocus.app(for: TerminalInfo(termProgram: "tmux", bundleId: "com.apple.Terminal")) == TerminalFocus.terminal)
     }
 
+    // MARK: cmux
+
+    /// cmux says "ghostty", so its bundle id decides; with an old hook (no surface id) too.
+    @Test(arguments: ["ghostty", "tmux", nil])
+    func cmuxIsToldByItsBundleId(_ program: String?) {
+        for surface in [Self.surface, nil] {
+            let info = TerminalInfo(termProgram: program, bundleId: "com.cmuxterm.app", cmuxSurfaceId: surface)
+            #expect(TerminalFocus.app(for: info) == TerminalFocus.cmux)
+        }
+    }
+
+    @Test func ghosttyIsStillGhostty() {
+        for bundle in ["com.mitchellh.ghostty", "com.mitchellh.ghostty.tip", nil] {
+            // Even when started from a cmux shell, with its surface id inherited.
+            for surface in [Self.surface, nil] {
+                let info = TerminalInfo(termProgram: "ghostty", bundleId: bundle, cmuxSurfaceId: surface)
+                #expect(TerminalFocus.app(for: info)?.name == "Ghostty")
+            }
+        }
+    }
+
+    /// Terminals and editors started from a cmux shell can inherit its variables.
+    @Test func inheritedCmuxVariablesDontMakeItCmux() {
+        for (program, app) in [("iTerm.app", TerminalFocus.iTerm), ("Apple_Terminal", TerminalFocus.terminal),
+                               ("WezTerm", TerminalFocus.wezTerm), ("vscode", TerminalFocus.vsCode)] {
+            let info = TerminalInfo(termProgram: program, bundleId: "com.cmuxterm.app", cmuxSurfaceId: Self.surface)
+            #expect(TerminalFocus.app(for: info) == app)
+        }
+        #expect(TerminalFocus.app(for: TerminalInfo(cmuxSurfaceId: Self.surface)) == nil)
+        #expect(TerminalFocus.app(for: TerminalInfo(bundleId: "net.kovidgoyal.kitty", cmuxSurfaceId: Self.surface))?.name == "kitty")
+    }
+
+    /// Sessions saved before the field existed still load, and new ones keep it.
+    @Test func savedTerminalsWithoutASurfaceIdStillDecode() throws {
+        let old = #"{"termProgram":"ghostty","bundleId":"com.cmuxterm.app","tty":"/dev/ttys004"}"#
+        #expect(try JSONDecoder().decode(TerminalInfo.self, from: Data(old.utf8)) ==
+            TerminalInfo(termProgram: "ghostty", bundleId: "com.cmuxterm.app", tty: "/dev/ttys004"))
+        let new = TerminalInfo(termProgram: "ghostty", cmuxSurfaceId: Self.surface)
+        #expect(try JSONDecoder().decode(TerminalInfo.self, from: JSONEncoder().encode(new)) == new)
+    }
+
     // MARK: Script source
 
     /// A saved session (sessions.json) or anything else can hand the focus code a TerminalInfo that
@@ -195,6 +261,8 @@ struct TerminalInfoTests {
         #expect(TerminalAppFocus.script(tty: value) == nil)
         #expect(TerminalAppFocus.script(tty: "/dev/ttys004" + value) == nil)
         #expect(WezTermFocus.arguments(pane: value) == nil)
+        #expect(CmuxFocus.script(surfaceId: value) == nil)
+        #expect(CmuxFocus.script(surfaceId: Self.surface + value) == nil)
     }
 
     @Test func itermScriptEmbedsTheIdInItsOnlyStringSlot() throws {
@@ -209,6 +277,14 @@ struct TerminalInfoTests {
         let source = try #require(TerminalAppFocus.script(tty: "/dev/ttys004"))
         #expect(source.contains("if (tty of t) is \"/dev/ttys004\" then"))
         #expect(isSafe(source, embedding: "/dev/ttys004", template: try #require(TerminalAppFocus.script(tty: "/dev/ttys0"))))
+    }
+
+    @Test func cmuxScriptEmbedsTheIdInItsOnlyStringSlot() throws {
+        let source = try #require(CmuxFocus.script(surfaceId: Self.surface))
+        #expect(source.contains("if (id of t) is \"\(Self.surface)\" then"))
+        #expect(source.contains("tell application id \"com.cmuxterm.app\""))
+        let template = try #require(CmuxFocus.script(surfaceId: "00000000-0000-0000-0000-000000000000"))
+        #expect(isSafe(source, embedding: Self.surface, template: template))
     }
 
     @Test func weztermArgumentsKeepThePaneAsOneArgument() {
