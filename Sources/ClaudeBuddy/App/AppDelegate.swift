@@ -123,7 +123,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             useFreePort: { [weak self] in self?.useFreePort() },
             hotKeyTaken: { [weak self] in self?.hotKeyTaken ?? false },
             showSetup: { [weak self] in self?.setup.show() },
-            showSettings: { [weak self] in self?.settingsWindow?.show() }
+            showSettings: { [weak self] in self?.settingsWindow?.show() },
+            quietReason: { [weak self] in self?.conditions.quietReason }
         ), updates: updates)
         content.menuProvider = { [weak self] in
             self?.sessionList.hide()
@@ -431,11 +432,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// (so hovering doesn't show the list then). Done, Needs you and errors bring it back.
     /// A call (with Quiet During Calls) does the same, ghost mode or not.
     private func applyGhost() {
-        let ghost = (settings.ghostMode || conditions.quiet) && !(store.top?.state.isWaiting ?? false)
+        let waiting = store.top?.state.isWaiting ?? false
+        let ghost = (settings.ghostMode || conditions.quiet) && !waiting
+        if ghost != panel.ignoresMouseEvents {
+            var reasons: [String] = []
+            if settings.ghostMode { reasons.append("Ghost Mode on") }
+            if conditions.quiet { reasons.append("call: \(conditions.quietReason ?? "unknown")") }
+            if waiting { reasons.append("a session needs you") }
+            let why = reasons.isEmpty ? "nothing" : reasons.joined(separator: "; ")
+            Log.look.info("ghost \(ghost ? "on" : "off", privacy: .public) (\(why, privacy: .public)); top: \(self.store.top.map { "\($0.state)" } ?? "none", privacy: .public)")
+        }
         panel.ignoresMouseEvents = ghost
         if ghost { sessionList.hide() }
         let alpha = ghost ? settings.idleOpacity : 1
         guard panel.alphaValue != alpha else { return }
+        Log.look.info("opacity \(self.panel.alphaValue, format: .fixed(precision: 2), privacy: .public) -> \(alpha, format: .fixed(precision: 2), privacy: .public), click-through \(ghost, privacy: .public)")
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.25
             panel.animator().alphaValue = alpha
