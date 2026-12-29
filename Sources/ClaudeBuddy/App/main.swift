@@ -16,6 +16,13 @@ MainActor.assumeIsolated {
         exit(0)
     }
 
+    // `ClaudeBuddy --icon <dir.iconset>` renders the app icon at every size (scripts/icon.sh).
+    if let flag = CommandLine.arguments.firstIndex(of: "--icon") {
+        let dir = CommandLine.arguments.indices.contains(flag + 1) ? CommandLine.arguments[flag + 1] : "AppIcon.iconset"
+        AppIcon.write(toIconset: dir)
+        exit(0)
+    }
+
     // Debug: `ClaudeBuddy --focus <iTerm2 unique id>` runs the click-to-focus code path once.
     if let flag = CommandLine.arguments.firstIndex(of: "--focus"), CommandLine.arguments.indices.contains(flag + 1) {
         print(ITermFocus.focus(uniqueId: CommandLine.arguments[flag + 1]))

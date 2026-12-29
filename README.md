@@ -409,13 +409,14 @@ Sources/ClaudeBuddy/
               UpdateChecker (opt-in release check), HealthCheck (Setup & Health checks),
               MacConditions (watching the Mac), PowerMonitor (keep awake, battery), NetworkMonitor, CallMonitor,
               CIStatus (opt-in CI status of session branches, through gh)
-  Debug/      Snapshot (--snapshot, --gallery)
+  Debug/      Snapshot (--snapshot, --gallery), AppIcon (--icon)
 hooks/        claude-buddy-hook.sh, claude-buddy-statusline.sh (status line bridge), claude-buddy-approve.sh
               (opt-in approvals), events.txt
 examples/     tmux, SketchyBar and SwiftBar/xbar scripts using GET /state and GET /events
 docs/         PROTOCOL.md (the HTTP protocol)
 scripts/      build, test, install-hooks, uninstall-hooks, fake-events, dev-claude, package-release (release zip,
               signing and notarization), new-buddy (scaffold a buddy), gallery (docs/gallery.png),
+              icon (Resources/AppIcon.icns),
               buddy-run (show any command as a job)
 packaging/    homebrew (cask template)
 Tests/        ClaudeBuddyTests (Swift Testing), install-hooks (script tests on sample settings files),

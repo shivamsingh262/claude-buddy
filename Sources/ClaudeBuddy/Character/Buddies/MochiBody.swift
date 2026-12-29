@@ -28,7 +28,7 @@ struct MochiBody: BuddyBody {
                 .unit(56, 58, 30, 18, s, rotation: -30)
 
             sprout
-            BuddyFace(spec: spec, pose: pose)
+            if pose.showsFace { BuddyFace(spec: spec, pose: pose) }
         }
     }
 
@@ -44,5 +44,6 @@ struct MochiBody: BuddyBody {
             LeafShape().fill(leaf).unit(88, 23, 17, 9, s, rotation: 22)
         }
         .rotationEffect(.degrees(tilt), anchor: UnitPoint(x: 0.5, y: 41.0 / 140))
+        .scaleEffect(pose.sproutScale, anchor: UnitPoint(x: 0.5, y: 41.0 / 140))
     }
 }

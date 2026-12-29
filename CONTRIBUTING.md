@@ -48,6 +48,8 @@ It exits with status 1, naming the buddy and state, if any buddy's body draws no
 
 `scripts/gallery.sh` builds the app and redraws `docs/gallery.png`, the README's grid of every buddy in every state (`ClaudeBuddy --gallery <file>`). Installed packs are drawn too, so run it from a checkout without any before committing the image.
 
+`scripts/icon.sh` builds the app and redraws `Resources/AppIcon.icns` from Mochi's own drawing code (`Sources/ClaudeBuddy/Debug/AppIcon.swift`, `ClaudeBuddy --icon <dir.iconset>`). Run it after changing how Mochi looks, and commit the new icon. The 16 and 32 pixel images are left out on purpose: macOS 27 would put them inside a dark tile.
+
 Snapshots draw the static poses: the waving arm (raised), the glow, the "z" and the typing dots are drawn by SwiftUI stand-ins, since live they're Core Animation layers (`Window/BuddyEffects.swift`). To compare before and after a change, render into two folders and diff them (`cmp`, or `md5` the files).
 
 ## Adding a buddy
