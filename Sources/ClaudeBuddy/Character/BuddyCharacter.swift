@@ -146,6 +146,9 @@ struct Pose {
     let blink: Bool
     let celebrating: Bool
     let animated: Bool
+    /// The app icon draws Mochi's face itself, and enlarges the sprout so it survives small sizes (`AppIcon`).
+    var showsFace = true
+    var sproutScale: CGFloat = 1
 
     enum Arm: Equatable { case rest, raised(Double), hidden }
 

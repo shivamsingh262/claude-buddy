@@ -59,6 +59,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/ClaudeBuddy"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/"   # redrawn by scripts/icon.sh
 [[ -n $REPO ]] && plutil -insert ClaudeBuddyRepository -string "$REPO" "$APP/Contents/Info.plist"
 # The hook and its install scripts, laid out as in a checkout so Setup & Health can run
 # scripts/install-hooks.sh from here, and read hooks/events.txt.
