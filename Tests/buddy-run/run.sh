@@ -11,7 +11,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 RUN="$ROOT/scripts/buddy-run"
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/claude-buddy-run-test.XXXXXX")
-trap 'kill "$listener" 2>/dev/null; rm -rf "$SCRATCH"' EXIT
+# The listener is a loop around nc: kill the nc too, or it outlives the test.
+trap '[[ -n $listener ]] && { pkill -P "$listener"; kill "$listener"; } 2>/dev/null; rm -rf "$SCRATCH"' EXIT
 listener=''
 
 failures=0
@@ -70,7 +71,7 @@ pgrep -U "$(id -u)" -f '^sleep 3[12]$' >/dev/null && fail "the command outlived 
 echo "events"
 # nc takes one request at a time, so events must come a moment apart: the start goes at 0 s.
 log="$SCRATCH/requests"
-(while nc -l 127.0.0.1 "$port" >> "$log" 2>/dev/null; do echo >> "$log"; done) &
+(while nc -l 127.0.0.1 "$port" >> "$log" 2>/dev/null; do echo >> "$log"; done) 2>/dev/null &
 listener=$!
 disown "$listener"
 sleep 1
